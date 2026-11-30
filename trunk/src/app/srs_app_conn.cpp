@@ -981,11 +981,7 @@ srs_error_t SrsSslConnection::handshake(string key_file, string crt_file, const 
     srs_error_t err = srs_success;
 
     // For HTTPS, try to connect over security transport.
-#if (OPENSSL_VERSION_NUMBER < 0x10002000L) // v1.0.2
-    ssl_ctx = SSL_CTX_new(TLS_method());
-#else
     ssl_ctx = SSL_CTX_new(TLSv1_2_method());
-#endif
     if (!ssl_ctx) {
         return srs_error_new(ERROR_HTTPS_HANDSHAKE, "SSL_CTX_new");
     }

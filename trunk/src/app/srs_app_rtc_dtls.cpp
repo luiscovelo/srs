@@ -151,9 +151,6 @@ void ssl_on_info(const SSL* dtls, int where, int ret)
 SSL_CTX* srs_build_dtls_ctx(SrsDtlsVersion version, std::string role)
 {
     SSL_CTX* dtls_ctx;
-#if OPENSSL_VERSION_NUMBER < 0x10002000L // v1.0.2
-    dtls_ctx = SSL_CTX_new(DTLSv1_method());
-#else
     if (version == SrsDtlsVersion1_0) {
         if (role == "active") {
             dtls_ctx = SSL_CTX_new(DTLSv1_client_method());
@@ -170,24 +167,11 @@ SSL_CTX* srs_build_dtls_ctx(SrsDtlsVersion version, std::string role)
         // SrsDtlsVersionAuto, use version-flexible DTLS methods
         dtls_ctx = SSL_CTX_new(DTLS_method());
     }
-#endif
 
     if (_srs_rtc_dtls_certificate->is_ecdsa()) { // By ECDSA, https://stackoverflow.com/a/6006898
-#if OPENSSL_VERSION_NUMBER >= 0x10002000L // v1.0.2
         // For ECDSA, we could set the curves list.
         // @see https://www.openssl.org/docs/man1.0.2/man3/SSL_CTX_set1_curves_list.html
         SSL_CTX_set1_curves_list(dtls_ctx, "P-521:P-384:P-256");
-#endif
-
-        // For openssl <1.1, we must set the ECDH manually.
-        // @see https://stackoverrun.com/cn/q/10791887
-#if OPENSSL_VERSION_NUMBER < 0x10100000L // v1.1.x
-    #if OPENSSL_VERSION_NUMBER < 0x10002000L // v1.0.2
-        SSL_CTX_set_tmp_ecdh(dtls_ctx, _srs_rtc_dtls_certificate->get_ecdsa_key());
-    #else
-        SSL_CTX_set_ecdh_auto(dtls_ctx, 1);
-    #endif
-#endif
     }
 
     // Setup DTLS context.
@@ -256,18 +240,9 @@ srs_error_t SrsDtlsCertificate::initialize()
         return err;
     }
 
-#if OPENSSL_VERSION_NUMBER < 0x10100000L // v1.1.x
-    // Initialize SSL library by registering algorithms
-    // The SSL_library_init() and OpenSSL_add_ssl_algorithms() functions were deprecated in OpenSSL 1.1.0 by OPENSSL_init_ssl().
-    // @see https://www.openssl.org/docs/man1.1.0/man3/OpenSSL_add_ssl_algorithms.html
-    // @see https://web.archive.org/web/20150806185102/http://sctp.fh-muenster.de:80/dtls/dtls_udp_echo.c
-    OpenSSL_add_ssl_algorithms();
-#else
     // As of version 1.1.0 OpenSSL will automatically allocate all resources that it needs so no explicit
     // initialisation is required. Similarly it will also automatically deinitialise as required.
     // @see https://www.openssl.org/docs/man1.1.0/man3/OPENSSL_init_ssl.html
-    // OPENSSL_init_ssl();
-#endif
 
     // Initialize SRTP first.
     srs_assert(srtp_init() == 0);
@@ -314,11 +289,6 @@ srs_error_t SrsDtlsCertificate::initialize()
         EC_GROUP* ecgroup = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
         //EC_GROUP* ecgroup = EC_GROUP_new_by_curve_name(NID_secp384r1);
         srs_assert(ecgroup);
-#if OPENSSL_VERSION_NUMBER < 0x10100000L // v1.1.x
-        // For openssl 1.0, we must set the group parameters, so that cert is ok.
-        // @see https://github.com/monero-project/monero/blob/master/contrib/epee/src/net_ssl.cpp#L225
-        EC_GROUP_set_asn1_flag(ecgroup, OPENSSL_EC_NAMED_CURVE);
-#endif
 
         srs_assert(EC_KEY_set_group(eckey, ecgroup) == 1);
         srs_assert(EC_KEY_generate_key(eckey) == 1);

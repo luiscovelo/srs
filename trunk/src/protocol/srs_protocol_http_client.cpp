@@ -61,11 +61,7 @@ srs_error_t SrsSslClient::handshake(const std::string& host)
     srs_error_t err = srs_success;
 
     // For HTTPS, try to connect over security transport.
-#if (OPENSSL_VERSION_NUMBER < 0x10002000L) // v1.0.2
-    ssl_ctx = SSL_CTX_new(TLS_method());
-#else
     ssl_ctx = SSL_CTX_new(TLSv1_2_method());
-#endif
     SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, srs_verify_callback);
     srs_assert(SSL_CTX_set_cipher_list(ssl_ctx, "ALL") == 1);
 
