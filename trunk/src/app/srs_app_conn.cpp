@@ -700,9 +700,6 @@ SrsTlsProfile::SrsTlsProfile()
 
 srs_error_t srs_tls_apply_profile(SSL_CTX* ctx, const SrsTlsProfile& profile)
 {
-#if (OPENSSL_VERSION_NUMBER < 0x10101000L) // v1.1.1
-    return srs_error_new(ERROR_HTTPS_NOT_SUPPORTED, "tls profile requires OpenSSL 1.1.1+, got %s", OPENSSL_VERSION_TEXT);
-#else
     // The server picks the cipher by its order. Renegotiation is off, which also closes CVE-2021-3449
     // of OpenSSL before 1.1.1k. Session tickets are off, because their long-lived key would weaken the
     // forward secrecy of ECDHE.
@@ -758,7 +755,6 @@ srs_error_t srs_tls_apply_profile(SSL_CTX* ctx, const SrsTlsProfile& profile)
     }
 
     return srs_success;
-#endif
 }
 
 srs_error_t srs_tls_check_key(EVP_PKEY* pkey)
@@ -881,7 +877,6 @@ static string srs_ssl_error_reasons()
     return reasons.empty() ? "none" : reasons;
 }
 
-#if (OPENSSL_VERSION_NUMBER >= 0x10101000L) // v1.1.1
 // The GREASE values, such as 0x0a0a, are random values a client sends to keep servers tolerant of
 // unknown values, so they are not real ciphers, groups or algorithms, see RFC 8701.
 static bool srs_tls_is_grease(int v)
@@ -966,7 +961,6 @@ static vector<int> srs_tls_client_hello_u16_list(SSL* ssl, int type)
 
     return values;
 }
-#endif
 
 SrsSslConnection::SrsSslConnection(ISrsProtocolReadWriter* c)
 {
@@ -999,17 +993,10 @@ srs_error_t SrsSslConnection::handshake(string key_file, string crt_file, const 
         return srs_error_new(ERROR_HTTPS_HANDSHAKE, "SSL_CTX_new");
     }
     SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_NONE, NULL);
-#if (OPENSSL_VERSION_NUMBER >= 0x10101000L) // v1.1.1
     if ((err = srs_tls_apply_profile(ssl_ctx, profile)) != srs_success) {
         return srs_error_wrap(err, "tls profile");
     }
     SSL_CTX_set_client_hello_cb(ssl_ctx, on_client_hello, this);
-#else
-    // Without OpenSSL 1.1.1 there is no TLS profile, see srs_tls_apply_profile.
-    if (SSL_CTX_set_cipher_list(ssl_ctx, "ALL") != 1) {
-        return srs_error_new(ERROR_HTTPS_HANDSHAKE, "set cipher list");
-    }
-#endif
 
     // TODO: Setup callback, see SSL_set_ex_data and SSL_set_info_callback
     if ((ssl = SSL_new(ssl_ctx)) == NULL) {
@@ -1201,7 +1188,6 @@ static string srs_tls_version_string(int v)
 
 int SrsSslConnection::on_client_hello(SSL* ssl, int* al, void* arg)
 {
-#if (OPENSSL_VERSION_NUMBER >= 0x10101000L) // v1.1.1
     SrsSslConnection* conn = (SrsSslConnection*)arg;
     conn->client_versions_ = "";
 
@@ -1249,7 +1235,6 @@ int SrsSslConnection::on_client_hello(SSL* ssl, int* al, void* arg)
     for (int i = 0; i < (int)sigalgs.size(); i++) {
         conn->client_sigalgs_ += (conn->client_sigalgs_.empty() ? "" : ":") + srs_tls_sigalg_name(sigalgs[i]);
     }
-#endif
 
     return 1; // SSL_CLIENT_HELLO_SUCCESS
 }

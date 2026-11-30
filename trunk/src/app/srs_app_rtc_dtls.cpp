@@ -451,18 +451,7 @@ srs_error_t SrsDtlsImpl::initialize(std::string version, std::string role)
     // See https://github.com/versatica/mediasoup/pull/217
     DTLS_set_link_mtu(dtls, DTLS_FRAGMENT_MAX_SIZE);
 
-    // @see https://linux.die.net/man/3/openssl_version_number
-    //                MM NN FF PP S
-    // 0x1010102fL = 0x1 01 01 02 fL            // 1.1.1b release
-    //   MM(major) = 0x1                        // 1.*
-    //     NN(minor) = 0x01                     // 1.1.*
-    //          FF(fix) = 0x01                  // 1.1.1*
-    //     PP(patch) = 'a' + 0x02 - 1 = 'b'     // 1.1.1b *
-    //              S(status) = 0xf = release   // 1.1.1b release
-    // @note Status 0 for development, 1 to e for betas 1 to 14, and f for release.
-#if OPENSSL_VERSION_NUMBER >= 0x1010102fL // 1.1.1b
     DTLS_set_timer_cb(dtls, dtls_timer_cb);
-#endif
 
     // Setup memory BIO.
     if ((bio_in = BIO_new(BIO_s_mem())) == NULL) {
@@ -648,7 +637,7 @@ srs_error_t SrsDtlsImpl::get_peer_fingerprint(std::string algo, std::string& fin
         return srs_error_new(ERROR_RTC_DTLS, "unsupported fingerprint algo %s", algo.c_str());
     }
 
-    X509* cert = SSL_get_peer_certificate(dtls);
+    X509* cert = SSL_get1_peer_certificate(dtls);
     if (!cert) {
         return srs_error_new(ERROR_RTC_DTLS, "no peer certificate");
     }
