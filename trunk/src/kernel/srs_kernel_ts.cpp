@@ -15,7 +15,7 @@
 #include <sstream>
 using namespace std;
 
-#include <openssl/aes.h>
+#include <openssl/evp.h>
 #include <cstring>
 #include <srs_kernel_log.hpp>
 #include <srs_kernel_error.hpp>
@@ -2745,21 +2745,22 @@ void SrsTsContextWriter::set_acodec(SrsAudioCodecId v)
 
 SrsEncFileWriter::SrsEncFileWriter()
 {
-    memset(iv,0,16);
-    
     buf = new char[HLS_AES_ENCRYPT_BLOCK_LENGTH];
     memset(buf, 0, HLS_AES_ENCRYPT_BLOCK_LENGTH);
     
     nb_buf = 0;
-    key = (unsigned char*)new AES_KEY();
+    configured = false;
+
+    // The EVP interface replaces the AES_* functions, which are deprecated, and uses AES-NI when
+    // the CPU has it, which is faster and has no cache-timing leaks.
+    ctx = EVP_CIPHER_CTX_new();
+    srs_assert(ctx);
 }
 
 SrsEncFileWriter::~SrsEncFileWriter()
 {
     srs_freepa(buf);
-    
-    AES_KEY* k = (AES_KEY*)key;
-    srs_freep(k);
+    EVP_CIPHER_CTX_free(ctx);
 }
 
 srs_error_t SrsEncFileWriter::write(void* data, size_t count, ssize_t* pnwrite)
@@ -2776,12 +2777,7 @@ srs_error_t SrsEncFileWriter::write(void* data, size_t count, ssize_t* pnwrite)
     if (nb_buf == HLS_AES_ENCRYPT_BLOCK_LENGTH) {
         nb_buf = 0;
 
-        SrsUniquePtr<char[]> cipher(new char[HLS_AES_ENCRYPT_BLOCK_LENGTH]);
-
-        AES_KEY* k = (AES_KEY*)key;
-        AES_cbc_encrypt((unsigned char *)buf, (unsigned char *)cipher.get(), HLS_AES_ENCRYPT_BLOCK_LENGTH, k, iv, AES_ENCRYPT);
-        
-        if ((err = SrsFileWriter::write(cipher.get(), HLS_AES_ENCRYPT_BLOCK_LENGTH, pnwrite)) != srs_success) {
+        if ((err = encrypt(HLS_AES_ENCRYPT_BLOCK_LENGTH, pnwrite)) != srs_success) {
             return srs_error_wrap(err, "write cipher");
         }
     }
@@ -2792,32 +2788,50 @@ srs_error_t SrsEncFileWriter::write(void* data, size_t count, ssize_t* pnwrite)
 srs_error_t SrsEncFileWriter::config_cipher(unsigned char* key, unsigned char* iv)
 {
     srs_error_t err = srs_success;
-    
-    memcpy(this->iv, iv, 16);
-  
-    AES_KEY* k = (AES_KEY*)this->key;
-    if (AES_set_encrypt_key(key, 16 * 8, k)) {
+
+    // A new key and IV for each segment. The padding is ours, see close, so EVP must not add its own.
+    configured = false;
+    if (EVP_EncryptInit_ex(ctx, EVP_aes_128_cbc(), NULL, key, iv) != 1 || EVP_CIPHER_CTX_set_padding(ctx, 0) != 1) {
         return srs_error_new(ERROR_SYSTEM_FILE_WRITE, "set aes key failed");
     }
+    configured = true;
     
+    return err;
+}
+
+srs_error_t SrsEncFileWriter::encrypt(int size, ssize_t* pnwrite)
+{
+    srs_error_t err = srs_success;
+
+    if (!configured) {
+        return srs_error_new(ERROR_SYSTEM_FILE_WRITE, "no aes key");
+    }
+
+    // The size is a multiple of the AES block, so all of it comes out at once.
+    SrsUniquePtr<char[]> cipher(new char[size]);
+    int nb_cipher = 0;
+    if (EVP_EncryptUpdate(ctx, (unsigned char*)cipher.get(), &nb_cipher, (unsigned char*)buf, size) != 1 || nb_cipher != size) {
+        return srs_error_new(ERROR_SYSTEM_FILE_WRITE, "aes encrypt %d bytes, got %d", size, nb_cipher);
+    }
+
+    if ((err = SrsFileWriter::write(cipher.get(), size, pnwrite)) != srs_success) {
+        return srs_error_wrap(err, "write cipher");
+    }
+
     return err;
 }
 
 void SrsEncFileWriter::close()
 {
     if(nb_buf > 0) {
+        // The PKCS#7 padding, always from 1 to 16 bytes.
         int nb_padding = 16 - (nb_buf % 16);
         if (nb_padding > 0) {
             memset(buf + nb_buf, nb_padding, nb_padding);
         }
 
-        SrsUniquePtr<char[]> cipher(new char[nb_buf + nb_padding]);
-
-        AES_KEY* k = (AES_KEY*)key;
-        AES_cbc_encrypt((unsigned char *)buf, (unsigned char *)cipher.get(), nb_buf + nb_padding, k, iv, AES_ENCRYPT);
-        
         srs_error_t err = srs_success;
-        if ((err = SrsFileWriter::write(cipher.get(), nb_buf + nb_padding, NULL)) != srs_success) {
+        if ((err = encrypt(nb_buf + nb_padding, NULL)) != srs_success) {
             srs_warn("ignore err %s", srs_error_desc(err).c_str());
             srs_error_reset(err);
         }

@@ -1283,6 +1283,9 @@ public:
 };
 
 // Used for HLS Encryption
+// The cipher context of OpenSSL, EVP_CIPHER_CTX.
+struct evp_cipher_ctx_st;
+
 class SrsEncFileWriter: public SrsFileWriter
 {
 public:
@@ -1294,11 +1297,14 @@ public:
 public:
     srs_error_t config_cipher(unsigned char* key, unsigned char* iv);
 private:
-    unsigned char* key;
-    unsigned char iv[16];
+    // The AES-128-CBC context, which keeps the CBC chain over the whole file.
+    evp_cipher_ctx_st* ctx;
+    bool configured;
 private:
     char* buf;
     int nb_buf;
+private:
+    srs_error_t encrypt(int size, ssize_t* pnwrite);
 };
 
 // TS messages cache, to group frames to TS message,

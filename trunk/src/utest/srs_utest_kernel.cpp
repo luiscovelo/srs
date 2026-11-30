@@ -24,6 +24,8 @@ using namespace std;
 #include <srs_kernel_mp4.hpp>
 #include <srs_core_autofree.hpp>
 
+#include <openssl/evp.h>
+
 #define MAX_MOCK_DATA_SIZE 1024 * 1024
 
 MockSrsFile::MockSrsFile()
@@ -6843,3 +6845,76 @@ VOID TEST(KernelCodecTest, HevcDecoderConfigurationRecordStartsAtZero)
     delete[] buf;
 }
 #endif
+
+// The HLS AES-128 writer chains CBC over the whole segment and pads the tail by PKCS#7, so the
+// file decrypts as one CBC stream back to the TS packets.
+VOID TEST(KernelTSTest, EncFileWriterAes128Cbc)
+{
+    srs_error_t err;
+
+    string filepath = _srs_tmp_file_prefix + "kernel-enc-file-writer.log";
+    MockFileRemover _mfr(filepath);
+
+    unsigned char key[16], iv[16];
+    for (int i = 0; i < 16; i++) {
+        key[i] = (unsigned char)i;
+        iv[i] = (unsigned char)(0xf0 + i);
+    }
+
+    // Five packets: four fill the block of 752 bytes, and the last one is the tail that close pads.
+    const int nn_packets = 5;
+    char ts[SRS_TS_PACKET_SIZE * nn_packets];
+    for (int i = 0; i < (int)sizeof(ts); i++) {
+        ts[i] = (char)(i * 7);
+    }
+
+    if (true) {
+        SrsEncFileWriter w;
+        HELPER_EXPECT_SUCCESS(w.open(filepath));
+        HELPER_EXPECT_SUCCESS(w.config_cipher(key, iv));
+        for (int i = 0; i < nn_packets; i++) {
+            HELPER_EXPECT_SUCCESS(w.write(ts + i * SRS_TS_PACKET_SIZE, SRS_TS_PACKET_SIZE, NULL));
+        }
+        w.close();
+    }
+
+    // The 940 bytes of TS, padded to the next 16 bytes.
+    char cipher[1024];
+    ssize_t nn_cipher = 0;
+    if (true) {
+        SrsFileReader r;
+        HELPER_EXPECT_SUCCESS(r.open(filepath));
+        HELPER_EXPECT_SUCCESS(r.read(cipher, sizeof(cipher), &nn_cipher));
+    }
+    EXPECT_EQ(944, nn_cipher);
+
+    unsigned char plain[sizeof(cipher) + 16];
+    int nn_plain = 0, nn_final = 0;
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    EXPECT_EQ(1, EVP_DecryptInit_ex(ctx, EVP_aes_128_cbc(), NULL, key, iv));
+    EXPECT_EQ(1, EVP_DecryptUpdate(ctx, plain, &nn_plain, (unsigned char*)cipher, (int)nn_cipher));
+    EXPECT_EQ(1, EVP_DecryptFinal_ex(ctx, plain + nn_plain, &nn_final));
+    EVP_CIPHER_CTX_free(ctx);
+
+    EXPECT_EQ((int)sizeof(ts), nn_plain + nn_final);
+    EXPECT_EQ(0, memcmp(ts, plain, sizeof(ts)));
+}
+
+// Without a key, the writer fails instead of writing plain or garbage bytes.
+VOID TEST(KernelTSTest, EncFileWriterRequiresKey)
+{
+    srs_error_t err;
+
+    string filepath = _srs_tmp_file_prefix + "kernel-enc-file-writer-nokey.log";
+    MockFileRemover _mfr(filepath);
+
+    char ts[SRS_TS_PACKET_SIZE * 4] = {0};
+
+    SrsEncFileWriter w;
+    HELPER_EXPECT_SUCCESS(w.open(filepath));
+    for (int i = 0; i < 3; i++) {
+        HELPER_EXPECT_SUCCESS(w.write(ts + i * SRS_TS_PACKET_SIZE, SRS_TS_PACKET_SIZE, NULL));
+    }
+    HELPER_EXPECT_FAILED(w.write(ts + 3 * SRS_TS_PACKET_SIZE, SRS_TS_PACKET_SIZE, NULL));
+    w.close();
+}
