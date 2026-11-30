@@ -363,7 +363,9 @@ fi
 # Affected users should upgrade to OpenSSL 1.1.0e. Users unable to immediately
 # upgrade can alternatively recompile OpenSSL with -DOPENSSL_NO_HEARTBEATS.
 if [[ $SRS_SSL == YES && $SRS_USE_SYS_SSL != YES ]]; then
-    OPENSSL_OPTIONS="-no-shared -no-threads -DOPENSSL_NO_HEARTBEATS"
+    # Install to lib, not lib64, where SRS, libsrtp and libsrt look for it. The tests and docs are not
+    # in the fit source.
+    OPENSSL_OPTIONS="-no-shared -no-threads -DOPENSSL_NO_HEARTBEATS --libdir=lib no-tests no-docs"
     OPENSSL_CONFIG="./config"
     # https://stackoverflow.com/questions/15539062/cross-compiling-of-openssl-for-linux-arm-v5te-linux-gnueabi-toolchain
     if [[ $SRS_CROSS_BUILD == YES ]]; then
@@ -371,19 +373,11 @@ if [[ $SRS_SSL == YES && $SRS_USE_SYS_SSL != YES ]]; then
         if [[ $SRS_CROSS_BUILD_ARCH == "arm" ]]; then OPENSSL_CONFIG="./Configure linux-armv4"; fi
         if [[ $SRS_CROSS_BUILD_ARCH == "aarch64" ]]; then OPENSSL_CONFIG="./Configure linux-aarch64"; fi
         if [[ $SRS_CROSS_BUILD_ARCH == "mipsel" ]]; then OPENSSL_CONFIG="./Configure linux-mips32"; fi
-    elif [[ ! -f ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/openssl/lib/libssl.a ]]; then
-        # Try to use exists libraries.
-        if [[ -f /usr/local/ssl/lib/libssl.a && $SRS_SSL_LOCAL == NO ]]; then
-            (mkdir -p  ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/openssl/lib && cd ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/openssl/lib &&
-                cp /usr/local/ssl/lib/libssl.a . && cp /usr/local/ssl/lib/libcrypto.a . &&
-                mkdir -p /usr/local/ssl/lib/pkgconfig && cp -rf /usr/local/ssl/lib/pkgconfig .)
-            (mkdir -p ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/openssl/include && cd ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/openssl/include &&
-                cp -rf /usr/local/ssl/include/openssl .)
-        fi
-        # Warning if not use the system ssl.
-        if [[ -f /usr/local/ssl/lib/libssl.a && $SRS_SSL_LOCAL == YES ]]; then
-            echo "Warning: Local openssl is on, ignore system openssl"
-        fi
+    fi
+    # Always build the bundled OpenSSL. The one in /usr/local/ssl, such as 1.1.1j of the ossrs/srs:ubuntu20
+    # image, is not used, so --ssl-local makes no difference.
+    if [[ -f /usr/local/ssl/lib/libssl.a ]]; then
+        echo "Warning: Ignore the openssl in /usr/local/ssl, use the bundled one"
     fi
     # Patch for loongarch mips64, disable ASM for build failed message as bellow:
     #       Error: opcode not supported on this processor: mips3 (mips3)
@@ -400,8 +394,17 @@ if [[ $SRS_SSL == YES && $SRS_USE_SYS_SSL != YES ]]; then
         export KERNEL_BITS=64;
     fi
     OPENSSL_AR="$SRS_TOOL_AR"
-    OPENSSL_CANDIDATE="openssl-1.1-fit" &&
+    OPENSSL_CANDIDATE="openssl-3.5-fit" &&
     OPENSSL_UNZIP="cp -R ${SRS_WORKDIR}/3rdparty/$OPENSSL_CANDIDATE ${SRS_OBJS}/${SRS_PLATFORM}/"
+    # A cache of another OpenSSL version is rebuilt, with libsrtp and libsrt, which are built against
+    # its headers, see the OPENSSL_VERSION_STR of opensslv.h.
+    OPENSSL_VERSION=$(. ${SRS_WORKDIR}/3rdparty/$OPENSSL_CANDIDATE/VERSION.dat && echo "$MAJOR.$MINOR.$PATCH")
+    if [[ -f ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/openssl/lib/libssl.a ]] && \
+        ! grep -q "OPENSSL_VERSION_STR \"$OPENSSL_VERSION\"" ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/openssl/include/openssl/opensslv.h 2>/dev/null; then
+        echo "Rebuild openssl $OPENSSL_VERSION, libsrtp and libsrt, for the cache is another openssl."
+        rm -rf ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/openssl ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/srtp2 \
+            ${SRS_OBJS}/${SRS_PLATFORM}/3rdparty/srt ${SRS_OBJS}/openssl ${SRS_OBJS}/srtp2 ${SRS_OBJS}/srt
+    fi
     #
     # https://wiki.openssl.org/index.php/Compilation_and_Installation#Configure_Options
     # Already defined: -no-shared -no-threads -no-asm

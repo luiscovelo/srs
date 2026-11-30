@@ -195,8 +195,13 @@ struct MockTlsClient
     string cipher_list;
     string groups;
     string sigalgs;
+    // The security level of OpenSSL, -1 for its default. OpenSSL 3.x drops SHA-1 at its default level, so
+    // a client that offers SHA-1, as an old device does, needs the level 0.
+    int security_level;
     string cipher;
     bool ok;
+
+    MockTlsClient() : stfd(NULL), min_version(0), max_version(0), security_level(-1), ok(false) {}
 };
 
 static void* mock_tls_client_cycle(void* arg)
@@ -221,6 +226,9 @@ static void* mock_tls_client_cycle(void* arg)
     }
     if (!c->groups.empty()) {
         SSL_set1_groups_list(ssl, c->groups.c_str());
+    }
+    if (c->security_level >= 0) {
+        SSL_set_security_level(ssl, c->security_level);
     }
     if (!c->sigalgs.empty()) {
         SSL_set1_sigalgs_list(ssl, c->sigalgs.c_str());
@@ -449,6 +457,7 @@ VOID TEST(RtmpTransportTest, RtmpsLogsClientOffer)
         MockTlsClient client;
         client.min_version = 0;
         client.max_version = TLS1_2_VERSION;
+        client.security_level = 0;
         client.sigalgs = "RSA+SHA1:ECDSA+SHA256:rsa_pss_rsae_sha256";
 
         string info, error;

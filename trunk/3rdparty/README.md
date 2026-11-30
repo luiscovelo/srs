@@ -13,10 +13,9 @@ srt-1.5.6.tar.gz
 * https://github.com/Haivision/srt/releases/tag/v1.5.6
 * https://ossrs.net/lts/zh-cn/license#srt
 
-openssl-1.1-fit
-openssl-1.1.1w.tar.gz
-* https://www.openssl.org/source/old/1.1.1/openssl-1.1.1w.tar.gz (sha256 cf3098950cb4d853ad95c0841f1f9c6d3dc102dccfcacd521d93925208b76ac8)
-
+openssl-3.5-fit
+openssl-3.5.9.tar.gz, without test/, demos/ and doc/, but doc/build.info and doc/man1/build.info, which Configure reads
+* https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz (sha256 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a)
 * openssl for SRS(with-ssl) RTMP complex handshake to delivery h264+aac stream.
 * https://ossrs.net/lts/zh-cn/license#openssl
 
