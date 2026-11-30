@@ -24,6 +24,8 @@ using namespace std;
 #include <srtp2/srtp.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/ec.h>
+#include <openssl/rsa.h>
 
 // to avoid dtls negotiate failed, set max fragment size 1200.
 // @see https://github.com/ossrs/srs/issues/2415
@@ -213,15 +215,10 @@ SrsDtlsCertificate::SrsDtlsCertificate()
     ecdsa_mode = true;
     dtls_cert = NULL;
     dtls_pkey = NULL;
-    eckey = NULL;
 }
 
 SrsDtlsCertificate::~SrsDtlsCertificate()
 {
-    if (eckey) {
-        EC_KEY_free(eckey);
-    }
-
     if (dtls_pkey) {
         EVP_PKEY_free(dtls_pkey);
     }
@@ -247,36 +244,29 @@ srs_error_t SrsDtlsCertificate::initialize()
     // Initialize SRTP first.
     srs_assert(srtp_init() == 0);
 
-    // Whether use ECDSA certificate.
-    ecdsa_mode = _srs_config->get_rtc_server_ecdsa();
-
-    // Create keys by RSA or ECDSA.
-    dtls_pkey = EVP_PKEY_new();
-    srs_assert(dtls_pkey);
-    if (!ecdsa_mode) { // By RSA
-        RSA* rsa = RSA_new();
-        srs_assert(rsa);
-
-        // Initialize the big-number for private key.
-        BIGNUM* exponent = BN_new();
-        srs_assert(exponent);
-        BN_set_word(exponent, RSA_F4);
-
-        // Generates a key pair and stores it in the RSA structure provided in rsa.
-        // @see https://www.openssl.org/docs/man1.0.2/man3/RSA_generate_key_ex.html
-        int key_bits = 1024;
-        RSA_generate_key_ex(rsa, key_bits, exponent, NULL);
-
-        // @see https://www.openssl.org/docs/man1.1.0/man3/EVP_PKEY_type.html
-        srs_assert(EVP_PKEY_set1_RSA(dtls_pkey, rsa) == 1);
-
-        RSA_free(rsa);
-        BN_free(exponent);
+    // Create the key and certificate, by ECDSA or RSA as configured.
+    if ((err = generate(_srs_config->get_rtc_server_ecdsa())) != srs_success) {
+        return srs_error_wrap(err, "generate");
     }
-    if (ecdsa_mode) { // By ECDSA, https://stackoverflow.com/a/6006898
-        eckey = EC_KEY_new();
-        srs_assert(eckey);
 
+    return err;
+}
+
+srs_error_t SrsDtlsCertificate::generate(bool ecdsa)
+{
+    srs_error_t err = srs_success;
+
+    ecdsa_mode = ecdsa;
+
+    // Create keys by RSA or ECDSA, by EVP_PKEY_keygen, because the RSA_* and EC_KEY_* functions are
+    // deprecated.
+    EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(ecdsa_mode ? EVP_PKEY_EC : EVP_PKEY_RSA, NULL);
+    srs_assert(kctx);
+    srs_assert(EVP_PKEY_keygen_init(kctx) == 1);
+    if (!ecdsa_mode) { // By RSA
+        // OpenSSL 3.x refuses an RSA key under 2048 bits at its default security level.
+        srs_assert(EVP_PKEY_CTX_set_rsa_keygen_bits(kctx, 2048) == 1);
+    } else { // By ECDSA, https://stackoverflow.com/a/6006898
         // Should use the curves in ClientHello.supported_groups
         // For example:
         //      Supported Group: x25519 (0x001d)
@@ -286,18 +276,11 @@ srs_error_t SrsDtlsCertificate::initialize()
         // TODO: FIXME: Parse ClientHello and choose the curve.
         // Note that secp256r1 in openssl is called NID_X9_62_prime256v1, not NID_secp256k1
         // @see https://stackoverflow.com/questions/41950056/openssl1-1-0-b-is-not-support-secp256r1openssl-ecparam-list-curves
-        EC_GROUP* ecgroup = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1);
-        //EC_GROUP* ecgroup = EC_GROUP_new_by_curve_name(NID_secp384r1);
-        srs_assert(ecgroup);
-
-        srs_assert(EC_KEY_set_group(eckey, ecgroup) == 1);
-        srs_assert(EC_KEY_generate_key(eckey) == 1);
-
-        // @see https://www.openssl.org/docs/man1.1.0/man3/EVP_PKEY_type.html
-        srs_assert(EVP_PKEY_set1_EC_KEY(dtls_pkey, eckey) == 1);
-
-        EC_GROUP_free(ecgroup);
+        srs_assert(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(kctx, NID_X9_62_prime256v1) == 1);
+        srs_assert(EVP_PKEY_CTX_set_ec_param_enc(kctx, OPENSSL_EC_NAMED_CURVE) == 1);
     }
+    srs_assert(EVP_PKEY_keygen(kctx, &dtls_pkey) == 1);
+    EVP_PKEY_CTX_free(kctx);
 
     // Create certificate, from previous generated pkey.
     // TODO: Support ECDSA certificate.
@@ -319,12 +302,13 @@ srs_error_t SrsDtlsCertificate::initialize()
         int expire_day = 365;
         const long cert_duration = 60*60*24*expire_day;
 
-        X509_gmtime_adj(X509_get_notBefore(dtls_cert), 0);
-        X509_gmtime_adj(X509_get_notAfter(dtls_cert), cert_duration);
+        X509_gmtime_adj(X509_getm_notBefore(dtls_cert), 0);
+        X509_gmtime_adj(X509_getm_notAfter(dtls_cert), cert_duration);
 
         X509_set_version(dtls_cert, 2);
         srs_assert(X509_set_pubkey(dtls_cert, dtls_pkey) == 1);
-        srs_assert(X509_sign(dtls_cert, dtls_pkey, EVP_sha1()) != 0);
+        // Signed by SHA-256, because SHA-1 is below the security level 1 of OpenSSL 3.x.
+        srs_assert(X509_sign(dtls_cert, dtls_pkey, EVP_sha256()) != 0);
 
         X509_NAME_free(subject);
     }
@@ -344,11 +328,6 @@ X509* SrsDtlsCertificate::get_cert()
 EVP_PKEY* SrsDtlsCertificate::get_public_key()
 {
     return dtls_pkey;
-}
-    
-EC_KEY* SrsDtlsCertificate::get_ecdsa_key() 
-{
-    return eckey;
 }
     
 std::string SrsDtlsCertificate::get_fingerprint()

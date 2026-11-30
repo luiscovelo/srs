@@ -1935,10 +1935,12 @@ public:
     EVP_PKEY* pkey_;
 public:
     MockPeerDtlsCertificate() {
-        EC_KEY* eckey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
-        EC_KEY_generate_key(eckey);
-        pkey_ = EVP_PKEY_new();
-        EVP_PKEY_assign_EC_KEY(pkey_, eckey);
+        pkey_ = NULL;
+        EVP_PKEY_CTX* kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_EC, NULL);
+        EVP_PKEY_keygen_init(kctx);
+        EVP_PKEY_CTX_set_ec_paramgen_curve_nid(kctx, NID_X9_62_prime256v1);
+        EVP_PKEY_keygen(kctx, &pkey_);
+        EVP_PKEY_CTX_free(kctx);
 
         cert_ = X509_new();
         ASN1_INTEGER_set(X509_get_serialNumber(cert_), (int)srs_random());
@@ -1947,8 +1949,8 @@ public:
         X509_set_issuer_name(cert_, subject);
         X509_set_subject_name(cert_, subject);
         X509_NAME_free(subject);
-        X509_gmtime_adj(X509_get_notBefore(cert_), 0);
-        X509_gmtime_adj(X509_get_notAfter(cert_), 60 * 60 * 24);
+        X509_gmtime_adj(X509_getm_notBefore(cert_), 0);
+        X509_gmtime_adj(X509_getm_notAfter(cert_), 60 * 60 * 24);
         X509_set_version(cert_, 2);
         X509_set_pubkey(cert_, pkey_);
         X509_sign(cert_, pkey_, EVP_sha256());
@@ -2129,4 +2131,36 @@ VOID TEST(DtlsFingerprintTest, PeerCertificateNotInOfferIsRefusedWhenSrsIsActive
 
     EXPECT_FALSE(srs.handshake_done);
     EXPECT_EQ(0, network.handshake_done_count_);
+}
+
+// Make the DTLS certificate as SRS does, by RSA or ECDSA, and load it in a DTLS context, which is
+// where OpenSSL applies its security level, such as the 2048 bits it requires for RSA in 3.x.
+static void mock_check_dtls_certificate(bool ecdsa, int key_type, int key_bits, int sig_nid)
+{
+    srs_error_t err;
+
+    SrsDtlsCertificate cert;
+    HELPER_EXPECT_SUCCESS(cert.generate(ecdsa));
+
+    EVP_PKEY* pkey = cert.get_public_key();
+    EXPECT_EQ(key_type, EVP_PKEY_base_id(pkey));
+    EXPECT_EQ(key_bits, EVP_PKEY_bits(pkey));
+    EXPECT_EQ(sig_nid, X509_get_signature_nid(cert.get_cert()));
+    EXPECT_EQ(key_type == EVP_PKEY_EC, cert.is_ecdsa());
+
+    SSL_CTX* ctx = SSL_CTX_new(DTLS_method());
+    EXPECT_EQ(1, SSL_CTX_use_certificate(ctx, cert.get_cert()));
+    EXPECT_EQ(1, SSL_CTX_use_PrivateKey(ctx, pkey));
+    EXPECT_EQ(1, SSL_CTX_check_private_key(ctx));
+    SSL_CTX_free(ctx);
+}
+
+VOID TEST(KernelRTCTest, DtlsCertificateByRSA)
+{
+    mock_check_dtls_certificate(false, EVP_PKEY_RSA, 2048, NID_sha256WithRSAEncryption);
+}
+
+VOID TEST(KernelRTCTest, DtlsCertificateByECDSA)
+{
+    mock_check_dtls_certificate(true, EVP_PKEY_EC, 256, NID_ecdsa_with_SHA256);
 }

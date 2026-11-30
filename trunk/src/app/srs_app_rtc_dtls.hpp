@@ -26,19 +26,18 @@ private:
     bool ecdsa_mode;
     X509* dtls_cert;
     EVP_PKEY* dtls_pkey;
-    EC_KEY* eckey;
 public:
     SrsDtlsCertificate();
     virtual ~SrsDtlsCertificate();
 public:
     // Initialize DTLS certificate.
     srs_error_t initialize();
+    // Generate the key, by ECDSA or RSA, and the self-signed certificate.
+    srs_error_t generate(bool ecdsa);
     // dtls_cert
     X509* get_cert();
     // public key
     EVP_PKEY* get_public_key();
-    // ECDSA key
-    EC_KEY* get_ecdsa_key();
     // certificate fingerprint
     std::string get_fingerprint();
     // whether is ecdsa
