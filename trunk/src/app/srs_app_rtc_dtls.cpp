@@ -383,12 +383,14 @@ SrsDtlsImpl::~SrsDtlsImpl()
     }
 }
 
-long srs_dtls_bio_out_callback(BIO* bio, int cmd, const char* argp, int argi, long argl, long ret)
+// The extended BIO callback, which replaces the one of BIO_set_callback, deprecated, and has the size
+// of the data in len, not in argi.
+long srs_dtls_bio_out_callback(BIO* bio, int cmd, const char* argp, size_t len, int argi, long argl, int ret, size_t* processed)
 {
     long r0 = (BIO_CB_RETURN & cmd) ? ret : 1;
-    if (cmd == BIO_CB_WRITE && argp && argi > 0) {
+    if (cmd == BIO_CB_WRITE && argp && len > 0) {
         SrsDtlsImpl* dtls = (SrsDtlsImpl*)BIO_get_callback_arg(bio);
-        srs_error_t err = dtls->write_dtls_data((void*)argp, argi);
+        srs_error_t err = dtls->write_dtls_data((void*)argp, (int)len);
         if (err != srs_success) {
             srs_warn("ignore err %s", srs_error_desc(err).c_str());
         }
@@ -486,7 +488,7 @@ srs_error_t SrsDtlsImpl::initialize(std::string version, std::string role)
     //      Certificate(Fragment) = 143bytes.
     // Note that there should be more packets in real world, like ServerKeyExchange, CertificateRequest,
     // and ServerHelloDone. Here we just use two packets for example.
-    BIO_set_callback(bio_out, srs_dtls_bio_out_callback);
+    BIO_set_callback_ex(bio_out, srs_dtls_bio_out_callback);
     BIO_set_callback_arg(bio_out, (char*)this);
 
     SSL_set_bio(dtls, bio_in, bio_out);
