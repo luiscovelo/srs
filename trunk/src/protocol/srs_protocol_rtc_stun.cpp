@@ -41,28 +41,11 @@ static srs_error_t hmac_encode(const std::string& algo, const char* key, const i
         return srs_error_new(ERROR_RTC_STUN, "unknown algo=%s", algo.c_str());
     } 
 
-    HMAC_CTX* ctx = HMAC_CTX_new();
-    if (ctx == NULL) {
-        return srs_error_new(ERROR_RTC_STUN, "hmac init faied");
+    // The one-shot HMAC replaces HMAC_CTX, which is deprecated.
+    if (HMAC(engine, key, key_length, (const unsigned char*)input, input_length, (unsigned char*)output, &output_length) == NULL) {
+        return srs_error_new(ERROR_RTC_STUN, "hmac failed");
     }
 
-    if (HMAC_Init_ex(ctx, key, key_length, engine, NULL) < 0) {
-        HMAC_CTX_free(ctx);
-        return srs_error_new(ERROR_RTC_STUN, "hmac init faied");
-    }
-
-    if (HMAC_Update(ctx, (const unsigned char*)input, input_length) < 0) {
-        HMAC_CTX_free(ctx);
-        return srs_error_new(ERROR_RTC_STUN, "hmac update faied");
-    }
-
-    if (HMAC_Final(ctx, (unsigned char*)output, &output_length) < 0) {
-        HMAC_CTX_free(ctx);
-        return srs_error_new(ERROR_RTC_STUN, "hmac final faied");
-    }
-
-    HMAC_CTX_free(ctx);
-	
     return err;
 }
 

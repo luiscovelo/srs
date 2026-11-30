@@ -55,21 +55,6 @@ namespace srs_internal
         0x93, 0xB8, 0xE6, 0x36, 0xCF, 0xEB, 0x31, 0xAE
     }; // 62
 
-    srs_error_t do_openssl_HMACsha256(HMAC_CTX* ctx, const void* data, int data_size, void* digest, unsigned int* digest_size)
-    {
-        srs_error_t err = srs_success;
-        
-        if (HMAC_Update(ctx, (unsigned char *) data, data_size) < 0) {
-            return srs_error_new(ERROR_OpenSslSha256Update, "hmac update");
-        }
-        
-        if (HMAC_Final(ctx, (unsigned char *) digest, digest_size) < 0) {
-            return srs_error_new(ERROR_OpenSslSha256Final, "hmac final");
-        }
-        
-        return err;
-    }
-
     /**
      * sha256 digest algorithm.
      * @param key the sha256 key, NULL to use EVP_Digest, for instance,
@@ -92,23 +77,9 @@ namespace srs_internal
                 return srs_error_new(ERROR_OpenSslSha256EvpDigest, "evp digest");
             }
         } else {
-            // use key-data to digest.
-            HMAC_CTX *ctx = HMAC_CTX_new();
-            if (ctx == NULL) {
-                return srs_error_new(ERROR_OpenSslCreateHMAC, "hmac new");
-            }
-            // @remark, if no key, use EVP_Digest to digest,
-            // for instance, in python, hashlib.sha256(data).digest().
-            if (HMAC_Init_ex(ctx, temp_key, key_size, EVP_sha256(), NULL) < 0) {
-                HMAC_CTX_free(ctx);
-                return srs_error_new(ERROR_OpenSslSha256Init, "hmac init");
-            }
-            
-            err = do_openssl_HMACsha256(ctx, data, data_size, temp_digest, &digest_size);
-            HMAC_CTX_free(ctx);
-            
-            if (err != srs_success) {
-                return srs_error_wrap(err, "hmac sha256");
+            // use key-data to digest, by the one-shot HMAC, because HMAC_CTX is deprecated.
+            if (HMAC(EVP_sha256(), temp_key, key_size, (const unsigned char*)data, data_size, temp_digest, &digest_size) == NULL) {
+                return srs_error_new(ERROR_OpenSslCreateHMAC, "hmac sha256");
             }
         }
         
