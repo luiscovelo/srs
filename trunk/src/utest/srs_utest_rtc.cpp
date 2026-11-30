@@ -2164,3 +2164,33 @@ VOID TEST(KernelRTCTest, DtlsCertificateByECDSA)
 {
     mock_check_dtls_certificate(true, EVP_PKEY_EC, 256, NID_ecdsa_with_SHA256);
 }
+
+// The dtls_version dtls1.0 works as auto, so the handshake with a browser completes in DTLS 1.2, even
+// with OpenSSL 3.x, which refuses DTLS 1.0 at its default security level.
+VOID TEST(DtlsFingerprintTest, DtlsVersion10WorksAsAuto)
+{
+    srs_error_t err;
+
+    MockPeerDtlsCertificate browser_certificate;
+
+    MockRtcNetworkForFingerprint network;
+    SrsSecurityTransport srs(&network);
+    SrsSessionConfig cfg;
+    cfg.dtls_role = "passive";
+    cfg.dtls_version = "dtls1.0";
+    cfg.remote_fingerprint_algo = "sha-256";
+    cfg.remote_fingerprint = browser_certificate.get_fingerprint();
+    HELPER_ASSERT_SUCCESS(srs.initialize(&cfg));
+
+    MockDtlsCallbackForFingerprint pcb;
+    SrsDtls browser(&pcb);
+    HELPER_ASSERT_SUCCESS(mock_peer_dtls_initialize(&browser, &browser_certificate, "active"));
+
+    HELPER_ASSERT_SUCCESS(srs.start_active_handshake());
+    HELPER_ASSERT_SUCCESS(browser.start_active_handshake());
+    HELPER_EXPECT_SUCCESS(mock_dtls_exchange_with_transport(&browser, &pcb, &srs, &network));
+
+    EXPECT_EQ(1, pcb.handshake_done_count_);
+    EXPECT_EQ(1, network.handshake_done_count_);
+    EXPECT_EQ(DTLS1_2_VERSION, SSL_version(browser.impl->dtls));
+}

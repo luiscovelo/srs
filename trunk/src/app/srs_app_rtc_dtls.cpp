@@ -148,18 +148,10 @@ void ssl_on_info(const SSL* dtls, int where, int ret)
     }
 }
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 SSL_CTX* srs_build_dtls_ctx(SrsDtlsVersion version, std::string role)
 {
     SSL_CTX* dtls_ctx;
-    if (version == SrsDtlsVersion1_0) {
-        if (role == "active") {
-            dtls_ctx = SSL_CTX_new(DTLSv1_client_method());
-        } else {
-            dtls_ctx = SSL_CTX_new(DTLSv1_server_method());
-        }
-    } else if (version == SrsDtlsVersion1_2) {
+    if (version == SrsDtlsVersion1_2) {
         if (role == "active") {
             dtls_ctx = SSL_CTX_new(DTLS_client_method());
         } else {
@@ -208,7 +200,6 @@ SSL_CTX* srs_build_dtls_ctx(SrsDtlsVersion version, std::string role)
 
     return dtls_ctx;
 }
-#pragma GCC diagnostic pop
 
 SrsDtlsCertificate::SrsDtlsCertificate()
 {
@@ -428,8 +419,15 @@ srs_error_t SrsDtlsImpl::initialize(std::string version, std::string role)
 {
     srs_error_t err = srs_success;
 
+    // DTLS 1.0 is no longer supported, because OpenSSL 3.x refuses it at its default security level,
+    // so dtls1.0 works as auto, which negotiates DTLS 1.2 with the browsers.
     if (version == "dtls1.0") {
-        version_ = SrsDtlsVersion1_0;
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            srs_warn("DTLS: dtls_version dtls1.0 is not supported, use auto");
+        }
+        version_ = SrsDtlsVersionAuto;
     } else if (version == "dtls1.2") {
         version_ = SrsDtlsVersion1_2;
     } else {

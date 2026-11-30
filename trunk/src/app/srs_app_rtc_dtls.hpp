@@ -54,13 +54,11 @@ enum SrsDtlsRole {
     SrsDtlsRoleServer
 };
 
-// @remark: DTLS_10 will all be ignored, and only DTLS1_2 will be accepted,
-// DTLS_10 Support will be completely removed in M84 or later.
-// TODO(https://bugs.webrtc.org/10261).
+// @remark: DTLS 1.0 is not supported, the browsers removed it, see https://bugs.webrtc.org/10261, and
+// OpenSSL 3.x refuses it at its default security level. The config dtls1.0 works as auto.
 enum SrsDtlsVersion {
     SrsDtlsVersionAuto = -1,
-    SrsDtlsVersion1_0,
-    SrsDtlsVersion1_2
+    SrsDtlsVersion1_2 = 1,
 };
 
 class ISrsDtlsCallback
