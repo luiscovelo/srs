@@ -370,6 +370,55 @@ VOID TEST(ProtocolHandshakeTest, DHKey)
     EXPECT_FALSE(srs_bytes_equals(pub_key1, pub_key2, 128));
 }
 
+// Two DH keys derive the same secret from the public key of each other, and a public key out of the
+// range of the group is refused.
+VOID TEST(ProtocolHandshakeTest, DHSharedKey)
+{
+    srs_error_t err = srs_success;
+
+    for (int i = 0; i < 8; i++) {
+        srs_internal::SrsDH a, b;
+        HELPER_ASSERT_SUCCESS(a.initialize(true));
+        HELPER_ASSERT_SUCCESS(b.initialize(true));
+
+        char pub_a[128], pub_b[128];
+        int32_t size_a = 128, size_b = 128;
+        HELPER_ASSERT_SUCCESS(a.copy_public_key(pub_a, size_a));
+        HELPER_ASSERT_SUCCESS(b.copy_public_key(pub_b, size_b));
+        ASSERT_EQ(128, size_a);
+        ASSERT_EQ(128, size_b);
+
+        char secret_a[128], secret_b[128];
+        int32_t secret_a_size = 128, secret_b_size = 128;
+        HELPER_ASSERT_SUCCESS(a.copy_shared_key(pub_b, 128, secret_a, secret_a_size));
+        HELPER_ASSERT_SUCCESS(b.copy_shared_key(pub_a, 128, secret_b, secret_b_size));
+
+        // Not padded, so a secret with leading zero bytes is shorter.
+        EXPECT_GT(secret_a_size, 120);
+        EXPECT_LE(secret_a_size, 128);
+        ASSERT_EQ(secret_a_size, secret_b_size);
+        EXPECT_TRUE(srs_bytes_equals(secret_a, secret_b, secret_a_size));
+    }
+
+    // The public keys 1 and p-1 are out of the range [2, p-2].
+    if (true) {
+        srs_internal::SrsDH a;
+        HELPER_ASSERT_SUCCESS(a.initialize(true));
+
+        char one[128] = {0};
+        one[127] = 1;
+        char secret[128];
+        int32_t secret_size = 128;
+        HELPER_EXPECT_FAILED(a.copy_shared_key(one, 128, secret, secret_size));
+
+        char p_minus_1[128];
+        memset(p_minus_1, 0xff, sizeof(p_minus_1));
+        p_minus_1[127] = (char)0xfe;
+        secret_size = 128;
+        HELPER_EXPECT_FAILED(a.copy_shared_key(p_minus_1, 128, secret, secret_size));
+    }
+}
+
 // flash will sendout a c0c1 encrypt by ssl.
 VOID TEST(ProtocolHandshakeTest, VerifyFPC0C1)
 {

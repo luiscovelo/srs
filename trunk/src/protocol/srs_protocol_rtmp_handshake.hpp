@@ -30,7 +30,8 @@ namespace srs_internal
     class SrsDH
     {
     private:
-        DH* pdh;
+        // The DH key pair, by EVP, because the DH_* functions are deprecated since OpenSSL 3.0.
+        EVP_PKEY* pkey;
     public:
         SrsDH();
         virtual ~SrsDH();

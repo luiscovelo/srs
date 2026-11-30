@@ -22,8 +22,15 @@ using namespace srs_internal;
 // for openssl_HMACsha256
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
-// for openssl_generate_key
+// for the DH of the complex handshake
+#include <openssl/core_names.h>
+#include <openssl/param_build.h>
 #include <openssl/dh.h>
+#include <openssl/err.h>
+
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+#error "OpenSSL 3.0 or later is required"
+#endif
 
 // For randomly generate the handshake bytes.
 #define RTMP_SIG_SRS_HANDSHAKE RTMP_SIG_SRS_KEY "(" RTMP_SIG_SRS_VERSION ")"
@@ -98,9 +105,42 @@ namespace srs_internal
         "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381" \
         "FFFFFFFFFFFFFFFF"
 
+    // Create the DH key of RFC 2409 group 2, p and g=2, with the public key pub, or only the parameters when
+    // pub is NULL. OpenSSL does not know this group by name, so only the range of a public key is checked, as
+    // DH_compute_key did.
+    static EVP_PKEY* srs_dh_pkey_new(const BIGNUM* pub)
+    {
+        BIGNUM* p = NULL;
+        BIGNUM* g = NULL;
+        OSSL_PARAM_BLD* bld = NULL;
+        OSSL_PARAM* params = NULL;
+        EVP_PKEY_CTX* ctx = NULL;
+        EVP_PKEY* pkey = NULL;
+
+        if (BN_hex2bn(&p, RFC2409_PRIME_1024) && (g = BN_new()) != NULL && BN_set_word(g, 2)
+            && (bld = OSSL_PARAM_BLD_new()) != NULL
+            && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_P, p)
+            && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_G, g)
+            && (!pub || OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PUB_KEY, pub))
+            && (params = OSSL_PARAM_BLD_to_param(bld)) != NULL
+            && (ctx = EVP_PKEY_CTX_new_from_name(NULL, "DH", NULL)) != NULL
+            && EVP_PKEY_fromdata_init(ctx) == 1) {
+            if (EVP_PKEY_fromdata(ctx, &pkey, pub ? EVP_PKEY_PUBLIC_KEY : EVP_PKEY_KEY_PARAMETERS, params) != 1) {
+                pkey = NULL;
+            }
+        }
+
+        EVP_PKEY_CTX_free(ctx);
+        OSSL_PARAM_free(params);
+        OSSL_PARAM_BLD_free(bld);
+        BN_free(g);
+        BN_free(p);
+        return pkey;
+    }
+
     SrsDH::SrsDH()
     {
-        pdh = NULL;
+        pkey = NULL;
     }
 
     SrsDH::~SrsDH()
@@ -110,9 +150,9 @@ namespace srs_internal
 
     void SrsDH::close()
     {
-        if (pdh != NULL) {
-            DH_free(pdh);
-            pdh = NULL;
+        if (pkey != NULL) {
+            EVP_PKEY_free(pkey);
+            pkey = NULL;
         }
     }
     
@@ -126,9 +166,12 @@ namespace srs_internal
             }
             
             if (ensure_128bytes_public_key) {
-                const BIGNUM *pub_key = NULL;
-                DH_get0_key(pdh, &pub_key, NULL);
+                BIGNUM* pub_key = NULL;
+                if (EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_PUB_KEY, &pub_key) != 1) {
+                    return srs_error_new(ERROR_OpenSslGenerateDHKeys, "dh public key");
+                }
                 int32_t key_size = BN_num_bytes(pub_key);
+                BN_free(pub_key);
                 if (key_size != 128) {
                     srs_warn("regenerate 128B key, current=%dB", key_size);
                     continue;
@@ -147,20 +190,23 @@ namespace srs_internal
         
         // copy public key to bytes.
         // sometimes, the key_size is 127, seems ok.
-        const BIGNUM *pub_key = NULL;
-        DH_get0_key(pdh, &pub_key, NULL);
+        BIGNUM* pub_key = NULL;
+        if (EVP_PKEY_get_bn_param(this->pkey, OSSL_PKEY_PARAM_PUB_KEY, &pub_key) != 1) {
+            return srs_error_new(ERROR_OpenSslGenerateDHKeys, "dh public key");
+        }
         int32_t key_size = BN_num_bytes(pub_key);
         srs_assert(key_size > 0);
         
         // maybe the key_size is 127, but dh will write all 128bytes pkey,
         // so, donot need to set/initialize the pkey.
         // @see https://github.com/ossrs/srs/issues/165
+        srs_assert(key_size <= pkey_size);
         key_size = BN_bn2bin(pub_key, (unsigned char*)pkey);
+        BN_free(pub_key);
         srs_assert(key_size > 0);
         
         // output the size of public key.
         // @see https://github.com/ossrs/srs/issues/165
-        srs_assert(key_size <= pkey_size);
         pkey_size = key_size;
         
         return err;
@@ -174,26 +220,31 @@ namespace srs_internal
         if ((ppk = BN_bin2bn((const unsigned char*)ppkey, ppkey_size, 0)) == NULL) {
             return srs_error_new(ERROR_OpenSslGetPeerPublicKey, "bin2bn");
         }
+        EVP_PKEY* peer = srs_dh_pkey_new(ppk);
+        BN_free(ppk);
+        if (!peer) {
+            return srs_error_new(ERROR_OpenSslGetPeerPublicKey, "peer key");
+        }
         
-        // if failed, donot return, do cleanup, @see ./test/dhtest.c:168
-        // maybe the key_size is 127, but dh will write all 128bytes skey,
-        // so, donot need to set/initialize the skey.
+        // The secret is not padded, as DH_compute_key, so it may be shorter than the peer key.
         // @see https://github.com/ossrs/srs/issues/165
-        int32_t key_size = DH_compute_key((unsigned char*)skey, ppk, pdh);
+        size_t key_size = 0;
+        EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL);
+        bool ok = ctx && EVP_PKEY_derive_init(ctx) == 1 && EVP_PKEY_CTX_set_dh_pad(ctx, 0) == 1
+            && EVP_PKEY_derive_set_peer(ctx, peer) == 1 && EVP_PKEY_derive(ctx, NULL, &key_size) == 1
+            && key_size <= (size_t)skey_size && EVP_PKEY_derive(ctx, (unsigned char*)skey, &key_size) == 1;
+        EVP_PKEY_CTX_free(ctx);
+        EVP_PKEY_free(peer);
         
-        if (key_size < ppkey_size) {
-            srs_warn("shared key size=%d, ppk_size=%d", key_size, ppkey_size);
+        if (!ok) {
+            ERR_clear_error();
+            return srs_error_new(ERROR_OpenSslComputeSharedKey, "key size %d", (int)key_size);
         }
         
-        if (key_size < 0 || key_size > skey_size) {
-            err = srs_error_new(ERROR_OpenSslComputeSharedKey, "key size %d", key_size);
-        } else {
-            skey_size = key_size;
+        if ((int32_t)key_size < ppkey_size) {
+            srs_warn("shared key size=%d, ppk_size=%d", (int)key_size, ppkey_size);
         }
-        
-        if (ppk) {
-            BN_free(ppk);
-        }
+        skey_size = (int32_t)key_size;
         
         return err;
     }
@@ -204,34 +255,19 @@ namespace srs_internal
         
         close();
         
-        //1. Create the DH
-        if ((pdh = DH_new()) == NULL) {
-            return srs_error_new(ERROR_OpenSslCreateDH, "dh new");
+        // Create the p and g, then generate the private and public key.
+        EVP_PKEY* params = srs_dh_pkey_new(NULL);
+        if (!params) {
+            return srs_error_new(ERROR_OpenSslCreateDH, "dh params");
         }
         
-        //2. Create his internal p and g
-        BIGNUM *p, *g;
-        if ((p = BN_new()) == NULL) {
-            return srs_error_new(ERROR_OpenSslCreateP, "dh new");
-        }
-        if ((g = BN_new()) == NULL) {
-            BN_free(p);
-            return srs_error_new(ERROR_OpenSslCreateG, "bn new");
-        }
-        DH_set0_pqg(pdh, p, NULL, g);
+        EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_pkey(NULL, params, NULL);
+        bool ok = ctx && EVP_PKEY_keygen_init(ctx) == 1 && EVP_PKEY_keygen(ctx, &pkey) == 1;
+        EVP_PKEY_CTX_free(ctx);
+        EVP_PKEY_free(params);
         
-        //3. initialize p and g, @see ./test/ectest.c:260
-        if (!BN_hex2bn(&p, RFC2409_PRIME_1024)) {
-            return srs_error_new(ERROR_OpenSslParseP1024, "hex2bn");
-        }
-        // @see ./test/bntest.c:1764
-        if (!BN_set_word(g, 2)) {
-            return srs_error_new(ERROR_OpenSslSetG, "set word");
-        }
-        
-        // 4. Generate private and public key
-        // @see ./test/dhtest.c:152
-        if (!DH_generate_key(pdh)) {
+        if (!ok) {
+            ERR_clear_error();
             return srs_error_new(ERROR_OpenSslGenerateDHKeys, "dh generate key");
         }
         
