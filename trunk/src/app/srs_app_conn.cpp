@@ -791,13 +791,29 @@ public:
     ~SrsSslCtxFreer() { if (ctx_) SSL_CTX_free(ctx_); }
 };
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+// A server context for TLS 1.2 only. The version-flexible method with the version pinned replaces
+// TLSv1_2_method, which is deprecated.
+static SSL_CTX* srs_tls_server_ctx_new()
+{
+    SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
+    if (!ctx) {
+        return NULL;
+    }
+
+    if (SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) != 1 || SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION) != 1) {
+        ERR_clear_error();
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+
+    return ctx;
+}
+
 srs_error_t srs_tls_check_server(string key_file, string crt_file, const SrsTlsProfile& profile, string& summary)
 {
     srs_error_t err = srs_success;
 
-    SSL_CTX* ctx = SSL_CTX_new(TLSv1_2_method());
+    SSL_CTX* ctx = srs_tls_server_ctx_new();
     if (!ctx) {
         return srs_error_new(ERROR_HTTPS_HANDSHAKE, "SSL_CTX_new");
     }
@@ -851,7 +867,6 @@ srs_error_t srs_tls_check_server(string key_file, string crt_file, const SrsTlsP
 
     return err;
 }
-#pragma GCC diagnostic pop
 
 // Take the reasons of the errors from the OpenSSL error queue, such as "no shared cipher", which
 // also clears the queue. Note that the queue is shared by all coroutines of the thread, so call it
@@ -974,14 +989,12 @@ SrsSslConnection::~SrsSslConnection()
     }
 }
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 srs_error_t SrsSslConnection::handshake(string key_file, string crt_file, const SrsTlsProfile& profile)
 {
     srs_error_t err = srs_success;
 
     // For HTTPS, try to connect over security transport.
-    ssl_ctx = SSL_CTX_new(TLSv1_2_method());
+    ssl_ctx = srs_tls_server_ctx_new();
     if (!ssl_ctx) {
         return srs_error_new(ERROR_HTTPS_HANDSHAKE, "SSL_CTX_new");
     }
@@ -1135,7 +1148,6 @@ srs_error_t SrsSslConnection::handshake(string key_file, string crt_file, const 
 
     return err;
 }
-#pragma GCC diagnostic pop
 
 string SrsSslConnection::tls_version()
 {

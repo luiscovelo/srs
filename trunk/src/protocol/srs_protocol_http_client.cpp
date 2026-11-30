@@ -54,14 +54,21 @@ SrsSslClient::~SrsSslClient()
     }
 }
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 srs_error_t SrsSslClient::handshake(const std::string& host)
 {
     srs_error_t err = srs_success;
 
-    // For HTTPS, try to connect over security transport.
-    ssl_ctx = SSL_CTX_new(TLSv1_2_method());
+    // For HTTPS, try to connect over security transport. The version stays pinned to TLS 1.2, because
+    // the handshake below expects the flights of TLS 1.2. The version-flexible method replaces
+    // TLSv1_2_method, which is deprecated.
+    ssl_ctx = SSL_CTX_new(TLS_client_method());
+    if (!ssl_ctx) {
+        return srs_error_new(ERROR_HTTPS_HANDSHAKE, "SSL_CTX_new");
+    }
+    if (SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION) != 1 || SSL_CTX_set_max_proto_version(ssl_ctx, TLS1_2_VERSION) != 1) {
+        ERR_clear_error();
+        return srs_error_new(ERROR_HTTPS_HANDSHAKE, "pin TLS 1.2");
+    }
     SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER, srs_verify_callback);
     srs_assert(SSL_CTX_set_cipher_list(ssl_ctx, "ALL") == 1);
 
@@ -174,7 +181,6 @@ srs_error_t SrsSslClient::handshake(const std::string& host)
 
     return err;
 }
-#pragma GCC diagnostic pop
 
 srs_error_t SrsSslClient::read(void* plaintext, size_t nn_plaintext, ssize_t* nread)
 {
