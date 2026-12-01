@@ -20,6 +20,9 @@
 # Usage, from trunk:
 #   ./scripts/tls-regression/run.sh [--srs ./objs/srs] [--workdir DIR] [--dtls-suite] [--keep]
 #
+# The outputs go to a new directory, made by mktemp under DIR (default: the system temp directory).
+# Only that new directory is removed, and only when every check passes and --keep is not given.
+#
 # Needs ffmpeg/ffprobe with rtmps and https, curl, jq, python3, openssl; Go for WebRTC (srs-bench).
 # Exits 0 only when every required check passes. INFO lines do not count as failures.
 
@@ -51,7 +54,7 @@ while [[ $# -gt 0 ]]; do
         --workdir) WORK=$2; shift 2 ;;
         --keep) KEEP=YES; shift ;;
         --dtls-suite) DTLS_SUITE=YES; shift ;;
-        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "unknown option $1"; exit 2 ;;
     esac
 done
@@ -66,7 +69,12 @@ HOST=127.0.0.1
 CANDIDATE=${CANDIDATE:-$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')}
 CANDIDATE=${CANDIDATE:-$HOST}
 
-[[ -z $WORK ]] && WORK=$(mktemp -d -t srs-tls-regression-XXXXXX)
+# Never remove what the caller owns: the work directory is always a new one, inside --workdir if given.
+if [[ -n $WORK ]]; then
+    mkdir -p "$WORK" && WORK=$(mktemp -d "$WORK/srs-tls-regression-XXXXXX") || { echo "cannot create a directory in $WORK"; exit 2; }
+else
+    WORK=$(mktemp -d -t srs-tls-regression-XXXXXX) || { echo "cannot create a temp directory"; exit 2; }
+fi
 mkdir -p "$WORK"/{html,dvr,out,edge}
 WORK=$(cd "$WORK" && pwd)
 LOG="$WORK/srs.log"; ELOG="$WORK/edge.log"; HOOKS="$WORK/hooks.jsonl"; HOOKS13="$WORK/hooks13.jsonl"
@@ -173,8 +181,11 @@ vhost __defaultVhost__ { cluster { mode remote; origin $HOST:$P_RTMP; } }
 EOF
 
 # For an ASAN build: the ST coroutines switch stacks, which ASAN reports as stack-use-after-return,
-# a false positive, see https://github.com/google/sanitizers/issues/189. Other checks stay on.
-export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_stack_use_after_return=0}
+# a false positive, see https://github.com/google/sanitizers/issues/189. Other checks stay on, and the
+# options the caller set are kept; ASAN reads them in order, so the last one wins.
+if [[ ${ASAN_OPTIONS:-} != *detect_stack_use_after_return=0* ]]; then
+    export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_stack_use_after_return=0"
+fi
 (cd "$TRUNK" && exec "$SRS_BIN" -c "$WORK/srs.conf" >"$WORK/srs.stdout" 2>&1) & SRS_PID=$!; PIDS+=($SRS_PID)
 (cd "$TRUNK" && exec "$SRS_BIN" -c "$WORK/edge.conf" >"$WORK/edge.stdout" 2>&1) & EDGE_PID=$!; PIDS+=($EDGE_PID)
 
