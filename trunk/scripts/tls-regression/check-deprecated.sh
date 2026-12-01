@@ -4,16 +4,24 @@
 #
 #   ./scripts/tls-regression/check-deprecated.sh
 #
-# The APM (srs_app_tencentcloud.cpp), GB28181 and the HLS ingester are not in the default build.
+# The optional modules (APM, GB28181) are checked too, whatever ./configure chose: the check uses a copy
+# of objs/srs_auto_headers.hpp that turns them on.
 TRUNK=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$TRUNK" || exit 2
+[[ -f objs/srs_auto_headers.hpp ]] || { echo "run ./configure first"; exit 2; }
 
-INC="-I./objs -I./src/core -I./src/kernel -I./src/protocol -I./src/app -I./src/main -I./src/utest -I./objs/st"
+TMP=$(mktemp -d -t srs-check-deprecated-XXXXXX) || exit 2
+trap 'rm -rf "$TMP"' EXIT
+sed -e 's/^#undef SRS_APM$/#define SRS_APM/' -e 's/^#define SRS_APM_BOOL false$/#define SRS_APM_BOOL true/' \
+    -e 's/^#undef SRS_GB28181$/#define SRS_GB28181/' -e 's/^#define SRS_GB28181_BOOL false$/#define SRS_GB28181_BOOL true/' \
+    objs/srs_auto_headers.hpp > "$TMP/srs_auto_headers.hpp"
+
+INC="-I$TMP -I./objs -I./src/core -I./src/kernel -I./src/protocol -I./src/app -I./src/main -I./src/utest -I./objs/st"
 INC="$INC -I./objs/openssl/include -I./objs/srtp2/include -I./objs/ffmpeg/include -I./objs/opus/include"
 INC="$INC -I./objs/srt/include -I./objs/gtest/googletest/include"
 
 FILES=$(grep -rlE "openssl/|srs_protocol_rtmp_handshake.hpp|srs_app_rtc_dtls.hpp|srs_kernel_ts.hpp|srs_protocol_http_client.hpp|srs_app_conn.hpp" \
-    src --include='*.cpp' | grep -v -e tencentcloud -e gb28181 -e srs_main_ingest_hls | sort)
+    src --include='*.cpp' | sort)
 
 n=0; bad=0
 for f in $FILES; do
