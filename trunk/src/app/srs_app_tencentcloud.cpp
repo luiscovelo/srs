@@ -27,7 +27,7 @@
 #include <algorithm>
 #include <stdio.h>
 #include <string.h>
-#include <openssl/sha.h>
+#include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <unistd.h>
 using namespace std;
@@ -35,13 +35,13 @@ using namespace std;
 // See https://cloud.tencent.com/document/product/614/12445
 namespace tencentcloud_api_sign {
     std::string sha1(const void *data, size_t len) {
-        unsigned char digest[SHA_DIGEST_LENGTH];
-        SHA_CTX ctx;
-        SHA1_Init(&ctx);
-        SHA1_Update(&ctx, data, len);
-        SHA1_Final(digest, &ctx);
-        char c_sha1[SHA_DIGEST_LENGTH*2+1];
-        for (unsigned i = 0; i < SHA_DIGEST_LENGTH; ++i) {
+        unsigned char digest[EVP_MAX_MD_SIZE];
+        unsigned int digest_len = 0;
+        if (EVP_Digest(data, len, digest, &digest_len, EVP_sha1(), NULL) != 1) {
+            return "";
+        }
+        char c_sha1[EVP_MAX_MD_SIZE*2+1];
+        for (unsigned i = 0; i < digest_len; ++i) {
             snprintf(&c_sha1[i*2], 3, "%02x", (unsigned int)digest[i]);
         }
         return c_sha1;
@@ -49,23 +49,11 @@ namespace tencentcloud_api_sign {
 
     std::string hmac_sha1(const char *key, const void *data, size_t len) {
         unsigned char digest[EVP_MAX_MD_SIZE];
-        unsigned digest_len;
+        unsigned int digest_len = 0;
         char c_hmacsha1[EVP_MAX_MD_SIZE*2+1];
-#if !defined(OPENSSL_VERSION_NUMBER) || OPENSSL_VERSION_NUMBER < 0x10100000L
-        HMAC_CTX ctx;
-        HMAC_CTX_init(&ctx);
-        HMAC_Init_ex(&ctx, key, strlen(key), EVP_sha1(), NULL);
-        HMAC_Update(&ctx, (unsigned char*)data, len);
-        HMAC_Final(&ctx, digest, &digest_len);
-        HMAC_CTX_cleanup(&ctx);
-#else
-        HMAC_CTX *ctx = HMAC_CTX_new();
-        HMAC_CTX_reset(ctx);
-        HMAC_Init_ex(ctx, key, strlen(key), EVP_sha1(), NULL);
-        HMAC_Update(ctx, (unsigned char *)data, len);
-        HMAC_Final(ctx, digest, &digest_len);
-        HMAC_CTX_free(ctx);
-#endif
+        if (!HMAC(EVP_sha1(), key, (int)strlen(key), (const unsigned char*)data, len, digest, &digest_len)) {
+            return "";
+        }
         for (unsigned i = 0; i != digest_len; ++i) {
             snprintf(&c_hmacsha1[i*2], 3, "%02x", (unsigned int)digest[i]);
         }
