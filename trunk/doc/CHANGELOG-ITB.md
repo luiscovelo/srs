@@ -5,6 +5,9 @@ The changelog for the ITB fork of SRS.
 <a name="v6-itb-changes"></a>
 
 ## SRS 6.0 ITB Changelog
+* v6.0-itb.25, 2026-12-17, DVR: Log the delay from a DVR file reaped to its `on_dvr` hook sent, as `delay` in the hook log, and export it as the `srs_dvr_hook_delay_seconds` histogram in the metrics. The hooks of every DVR file of the server go one at a time, so a slow hook server or a busy SRS delays the next files, which wait on the disk until their hook is sent. Based on upstream v6.0.195.
+* v6.0-itb.25, 2026-12-17, Tests: Add unit coverage for the `on_dvr` delay and its histogram. Based on upstream v6.0.195.
+* v6.0-itb.25, 2026-12-17, Fork: Bump the fork display version to `6.0.195-itb.25`. Based on upstream v6.0.195.
 * v6.0-itb.24, 2026-12-16, DVR: Add `dvr_drop_cache`, off by default, to drop the DVR file from the page cache once the kernel wrote it back, so the recordings, read by the consumer of `on_dvr` and not by SRS, no longer fill the memory limit of the pod and make the kernel reclaim it inside the SRS thread. Every `dvr_drop_cache_size` bytes, 256 KiB by default, SRS marks the written data and drops it `dvr_drop_cache_delay` seconds later, 45 by default, which must be longer than the kernel takes to write it back, keeps the FLV header until close, so the metadata rewrite at close never reads it back from the disk, and drops the rest of the file the delay after close. Based on upstream v6.0.195.
 * v6.0-itb.24, 2026-12-16, Tests: Add unit coverage for the delayed page cache drop of the file writer, the FLV header kept until close, the drop of the closed file and the new directives. Based on upstream v6.0.195.
 * v6.0-itb.24, 2026-12-16, Fork: Bump the fork display version to `6.0.195-itb.24`. Based on upstream v6.0.195.
