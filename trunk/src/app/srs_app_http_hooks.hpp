@@ -62,7 +62,8 @@ public:
     //         ignore if empty.
     // @param file the file path, can be relative or absolute path.
     // @param cid the source connection cid, for the on_dvr is async call.
-    static srs_error_t on_dvr(SrsContextId cid, std::string url, SrsRequest* req, std::string file);
+    // @param delay the time from the file reaped to this hook sent, for the log.
+    static srs_error_t on_dvr(SrsContextId cid, std::string url, SrsRequest* req, std::string file, srs_utime_t delay);
     // When hls reap segment, callback.
     // @param url the api server url, to process the event.
     //         ignore if empty.

@@ -330,7 +330,7 @@ void SrsHttpHooks::on_stop(string url, SrsRequest* req)
     return;
 }
 
-srs_error_t SrsHttpHooks::on_dvr(SrsContextId c, string url, SrsRequest* req, string file)
+srs_error_t SrsHttpHooks::on_dvr(SrsContextId c, string url, SrsRequest* req, string file, srs_utime_t delay)
 {
     srs_error_t err = srs_success;
     
@@ -365,12 +365,12 @@ srs_error_t SrsHttpHooks::on_dvr(SrsContextId c, string url, SrsRequest* req, st
     
     SrsHttpClient http;
     if ((err = do_post(&http, url, data, status_code, res)) != srs_success) {
-        return srs_error_wrap(err, "http post on_dvr uri failed, client_id=%s, url=%s, request=%s, response=%s, code=%d",
-            cid.c_str(), url.c_str(), data.c_str(), res.c_str(), status_code);
+        return srs_error_wrap(err, "http post on_dvr uri failed, client_id=%s, url=%s, delay=%dms, request=%s, "
+            "response=%s, code=%d", cid.c_str(), url.c_str(), srsu2msi(delay), data.c_str(), res.c_str(), status_code);
     }
     
-    srs_trace("http hook on_dvr success. client_id=%s, url=%s, request=%s, response=%s",
-        cid.c_str(), url.c_str(), data.c_str(), res.c_str());
+    srs_trace("http hook on_dvr success. client_id=%s, url=%s, delay=%dms, request=%s, response=%s",
+        cid.c_str(), url.c_str(), srsu2msi(delay), data.c_str(), res.c_str());
     
     return err;
 }

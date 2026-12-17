@@ -174,12 +174,16 @@ private:
     SrsContextId cid;
     std::string path;
     SrsRequest* req;
+    // When the file was reaped, closed and renamed, to log and export the delay of its hooks.
+    srs_utime_t reaped_at_;
 public:
     SrsDvrAsyncCallOnDvr(SrsContextId c, SrsRequest* r, std::string p);
     virtual ~SrsDvrAsyncCallOnDvr();
 public:
     virtual srs_error_t call();
     virtual std::string to_string();
+    // The time since the file was reaped, zero after the clock jumped back.
+    virtual srs_utime_t hook_delay();
 };
 
 // The DVR plan, when and how to reap segment.

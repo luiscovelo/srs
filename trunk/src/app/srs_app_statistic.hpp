@@ -122,6 +122,9 @@ public:
     virtual srs_error_t dumps(SrsJsonObject* obj);
 };
 
+// The upper bounds of the buckets of the on_dvr delay histogram, see SrsStatistic::on_dvr_hook.
+#define SRS_DVR_HOOK_DELAY_BUCKETS 13
+
 class SrsStatistic
 {
 private:
@@ -157,6 +160,10 @@ private:
     // The number of RTMP publishers over TLS (RTMPS) and over plaintext TCP (RTMP).
     int64_t nb_rtmp_publishers_tls_;
     int64_t nb_rtmp_publishers_plaintext_;
+    // The histogram of the delay from a DVR file reaped to its on_dvr hook sent: the hooks by bucket, not cumulative,
+    // and the sum of the delays, see on_dvr_hook.
+    int64_t dvr_hook_delays_[SRS_DVR_HOOK_DELAY_BUCKETS + 1];
+    srs_utime_t dvr_hook_delay_sum_;
 private:
     SrsStatistic();
     virtual ~SrsStatistic();
@@ -243,6 +250,11 @@ public:
     virtual srs_error_t dumps_metrics(int64_t& send_bytes, int64_t& recv_bytes, int64_t& nstreams, int64_t& nclients, int64_t& total_nclients, int64_t& nerrs);
     // Dumps the number of RTMP publishers by transport.
     virtual void dumps_rtmp_publishers(int64_t& tls, int64_t& plaintext);
+    // When an on_dvr hook is sent, the delay after its DVR file was reaped: the time the file waited for the hooks of
+    // the files reaped before it, which go one at a time.
+    virtual void on_dvr_hook(srs_utime_t delay);
+    // Dumps the histogram of the on_dvr delay, in the Prometheus text format.
+    virtual void dumps_dvr_hook_delay(std::stringstream& ss);
 };
 
 // Generate a random string id, with constant prefix.

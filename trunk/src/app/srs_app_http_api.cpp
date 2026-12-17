@@ -1383,6 +1383,9 @@ srs_error_t SrsGoApiMetrics::serve_http(ISrsHttpResponseWriter* w, ISrsHttpMessa
        << nb_plaintext_publishers
        << "\n";
 
+    // The delay of the on_dvr hooks, which go one at a time.
+    stat->dumps_dvr_hook_delay(ss);
+
     w->header()->set_content_type("text/plain; charset=utf-8");
 
     return srs_api_response(w, r, ss.str());

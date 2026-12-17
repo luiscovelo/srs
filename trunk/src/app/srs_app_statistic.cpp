@@ -7,6 +7,8 @@
 #include <srs_app_statistic.hpp>
 
 #include <unistd.h>
+#include <stdio.h>
+#include <string.h>
 #include <sstream>
 using namespace std;
 
@@ -259,6 +261,8 @@ SrsStatistic::SrsStatistic()
     nb_errs_ = 0;
     nb_rtmp_publishers_tls_ = 0;
     nb_rtmp_publishers_plaintext_ = 0;
+    memset(dvr_hook_delays_, 0, sizeof(dvr_hook_delays_));
+    dvr_hook_delay_sum_ = 0;
 }
 
 SrsStatistic::~SrsStatistic()
@@ -510,6 +514,47 @@ void SrsStatistic::on_rtmp_publish_stop(bool tls)
     } else {
         srs_warn("stat: unbalanced rtmp publish stop, tls=%d", tls);
     }
+}
+
+// The upper bounds of the on_dvr delay buckets, in ms and as the le label, from 10 ms to 5 min.
+static const int64_t srs_dvr_hook_delay_bounds_ms[SRS_DVR_HOOK_DELAY_BUCKETS] = {
+    10, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000, 120000, 300000
+};
+static const char* srs_dvr_hook_delay_bounds_le[SRS_DVR_HOOK_DELAY_BUCKETS] = {
+    "0.01", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "30", "60", "120", "300"
+};
+
+void SrsStatistic::on_dvr_hook(srs_utime_t delay)
+{
+    delay = srs_max(0, delay);
+
+    // The first bucket the delay fits, the last one, +Inf, for a delay over every bound.
+    int i = 0;
+    while (i < SRS_DVR_HOOK_DELAY_BUCKETS && delay > srs_dvr_hook_delay_bounds_ms[i] * SRS_UTIME_MILLISECONDS) {
+        i++;
+    }
+    dvr_hook_delays_[i]++;
+    dvr_hook_delay_sum_ += delay;
+}
+
+void SrsStatistic::dumps_dvr_hook_delay(std::stringstream& ss)
+{
+    ss << "# HELP srs_dvr_hook_delay_seconds The delay from a DVR file reaped to its on_dvr hook sent.\n"
+       << "# TYPE srs_dvr_hook_delay_seconds histogram\n";
+
+    // Prometheus buckets are cumulative: each counts the hooks at or below its bound.
+    int64_t count = 0;
+    for (int i = 0; i < SRS_DVR_HOOK_DELAY_BUCKETS; i++) {
+        count += dvr_hook_delays_[i];
+        ss << "srs_dvr_hook_delay_seconds_bucket{le=\"" << srs_dvr_hook_delay_bounds_le[i] << "\"} " << count << "\n";
+    }
+    count += dvr_hook_delays_[SRS_DVR_HOOK_DELAY_BUCKETS];
+
+    char sum[32];
+    snprintf(sum, sizeof(sum), "%.3f", dvr_hook_delay_sum_ / (double)SRS_UTIME_SECONDS);
+    ss << "srs_dvr_hook_delay_seconds_bucket{le=\"+Inf\"} " << count << "\n"
+       << "srs_dvr_hook_delay_seconds_sum " << sum << "\n"
+       << "srs_dvr_hook_delay_seconds_count " << count << "\n";
 }
 
 void SrsStatistic::cleanup_stream(SrsStatisticStream* stream)

@@ -27,6 +27,7 @@ using namespace std;
 #include <srs_kernel_mp4.hpp>
 #include <srs_app_fragment.hpp>
 #include <srs_app_hybrid.hpp>
+#include <srs_app_statistic.hpp>
 
 #define SRS_FWRITE_CACHE_SIZE 65536
 
@@ -635,6 +636,7 @@ SrsDvrAsyncCallOnDvr::SrsDvrAsyncCallOnDvr(SrsContextId c, SrsRequest* r, string
     cid = c;
     req = r->copy();
     path = p;
+    reaped_at_ = srs_update_system_time();
 }
 
 SrsDvrAsyncCallOnDvr::~SrsDvrAsyncCallOnDvr()
@@ -664,7 +666,12 @@ srs_error_t SrsDvrAsyncCallOnDvr::call()
     
     for (int i = 0; i < (int)hooks.size(); i++) {
         std::string url = hooks.at(i);
-        if ((err = SrsHttpHooks::on_dvr(cid, url, req, path)) != srs_success) {
+
+        // The hooks of every DVR file go one at a time, so a slow hook or a busy server delays the next files.
+        srs_utime_t delay = hook_delay();
+        SrsStatistic::instance()->on_dvr_hook(delay);
+
+        if ((err = SrsHttpHooks::on_dvr(cid, url, req, path, delay)) != srs_success) {
             return srs_error_wrap(err, "callback on_dvr %s", url.c_str());
         }
     }
@@ -677,6 +684,11 @@ string SrsDvrAsyncCallOnDvr::to_string()
     std::stringstream ss;
     ss << "vhost=" << req->vhost << ", file=" << path;
     return ss.str();
+}
+
+srs_utime_t SrsDvrAsyncCallOnDvr::hook_delay()
+{
+    return srs_max(0, srs_update_system_time() - reaped_at_);
 }
 
 SrsDvrPlan::SrsDvrPlan()

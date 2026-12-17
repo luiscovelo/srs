@@ -368,6 +368,35 @@ VOID TEST(StatisticTest, RtmpPublishersByTransport)
     EXPECT_EQ(0, plaintext);
 }
 
+VOID TEST(StatisticTest, DvrHookDelayHistogram)
+{
+    SrsStatistic stat;
+    std::stringstream empty;
+    stat.dumps_dvr_hook_delay(empty);
+    EXPECT_TRUE(empty.str().find("# TYPE srs_dvr_hook_delay_seconds histogram\n") != string::npos);
+    EXPECT_TRUE(empty.str().find("srs_dvr_hook_delay_seconds_bucket{le=\"+Inf\"} 0\n") != string::npos);
+    EXPECT_TRUE(empty.str().find("srs_dvr_hook_delay_seconds_count 0\n") != string::npos);
+
+    // A bound belongs to its bucket; a negative delay, from a clock jump, counts as zero.
+    stat.on_dvr_hook(-5 * SRS_UTIME_MILLISECONDS);
+    stat.on_dvr_hook(10 * SRS_UTIME_MILLISECONDS);
+    stat.on_dvr_hook(300 * SRS_UTIME_MILLISECONDS);
+    stat.on_dvr_hook(2 * SRS_UTIME_SECONDS);
+    stat.on_dvr_hook(10 * 60 * SRS_UTIME_SECONDS);
+
+    std::stringstream ss;
+    stat.dumps_dvr_hook_delay(ss);
+    string text = ss.str();
+    EXPECT_TRUE(text.find("srs_dvr_hook_delay_seconds_bucket{le=\"0.01\"} 2\n") != string::npos) << text;
+    EXPECT_TRUE(text.find("srs_dvr_hook_delay_seconds_bucket{le=\"0.25\"} 2\n") != string::npos) << text;
+    EXPECT_TRUE(text.find("srs_dvr_hook_delay_seconds_bucket{le=\"0.5\"} 3\n") != string::npos) << text;
+    EXPECT_TRUE(text.find("srs_dvr_hook_delay_seconds_bucket{le=\"2.5\"} 4\n") != string::npos) << text;
+    EXPECT_TRUE(text.find("srs_dvr_hook_delay_seconds_bucket{le=\"300\"} 4\n") != string::npos) << text;
+    EXPECT_TRUE(text.find("srs_dvr_hook_delay_seconds_bucket{le=\"+Inf\"} 5\n") != string::npos) << text;
+    EXPECT_TRUE(text.find("srs_dvr_hook_delay_seconds_sum 602.310\n") != string::npos) << text;
+    EXPECT_TRUE(text.find("srs_dvr_hook_delay_seconds_count 5\n") != string::npos) << text;
+}
+
 VOID TEST(AppResourceManagerTest, FindByFastID)
 {
     srs_error_t err = srs_success;
@@ -798,6 +827,42 @@ VOID TEST(AppDvrTest, CacheDropperAfterDelay)
     EXPECT_EQ(1, (int)MockPageCacheIO::drops.size());
 
     ::unlink(path.c_str());
+}
+
+VOID TEST(AppDvrTest, OnDvrHookDelay)
+{
+    srs_error_t err = srs_success;
+
+    SrsRequest req;
+    req.vhost = "vhost";
+    req.app = "live";
+    req.stream = "stream";
+    SrsDvrAsyncCallOnDvr call(SrsContextId(), &req, "/tmp/stream.flv");
+
+    // The delay counts from the file reaped, when the call is made.
+    EXPECT_LT(call.hook_delay(), 100 * SRS_UTIME_MILLISECONDS);
+    call.reaped_at_ -= 2 * SRS_UTIME_SECONDS;
+    EXPECT_GE(call.hook_delay(), 2 * SRS_UTIME_SECONDS);
+    EXPECT_LT(call.hook_delay(), 3 * SRS_UTIME_SECONDS);
+
+    // A clock jumped back gives no negative delay.
+    call.reaped_at_ = srs_update_system_time() + 5 * SRS_UTIME_SECONDS;
+    EXPECT_EQ(0, call.hook_delay());
+
+    // With no hook, no delay to count.
+    MockSrsDvrFileSizeConfig config;
+    HELPER_ASSERT_SUCCESS(config.config.parse(_MIN_OK_CONF "vhost vhost{}"));
+    SrsStatistic* stat = SrsStatistic::instance();
+    int64_t before = 0;
+    for (int i = 0; i <= SRS_DVR_HOOK_DELAY_BUCKETS; i++) {
+        before += stat->dvr_hook_delays_[i];
+    }
+    HELPER_EXPECT_SUCCESS(call.call());
+    int64_t after = 0;
+    for (int i = 0; i <= SRS_DVR_HOOK_DELAY_BUCKETS; i++) {
+        after += stat->dvr_hook_delays_[i];
+    }
+    EXPECT_EQ(before, after);
 }
 
 class MockSrsDvrOpenFailSegmenter : public MockSrsDvrFileSizeSegmenter
