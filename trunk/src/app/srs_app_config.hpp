@@ -1029,6 +1029,12 @@ public:
     virtual srs_utime_t get_dvr_duration(std::string vhost);
     // Get the inclusive DVR discard threshold in bytes. Zero disables the filter.
     virtual int64_t get_dvr_min_file_size(std::string vhost);
+    // Whether to drop the DVR file from the page cache as it is written.
+    virtual bool get_dvr_drop_cache(std::string vhost);
+    // The bytes between two marks of the written data of a DVR file, the granularity of the page cache drop.
+    virtual int64_t get_dvr_drop_cache_size(std::string vhost);
+    // The age of the written data of a DVR file to drop it from the page cache.
+    virtual srs_utime_t get_dvr_drop_cache_delay(std::string vhost);
     // Whether wait keyframe to reap segment.
     virtual bool get_dvr_wait_keyframe(std::string vhost);
     // Get the time_jitter algorithm for dvr.

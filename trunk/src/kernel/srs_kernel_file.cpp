@@ -13,11 +13,13 @@
 #endif
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sstream>
 using namespace std;
 
 #include <srs_kernel_log.hpp>
 #include <srs_kernel_error.hpp>
+#include <srs_kernel_utility.hpp>
 
 // For utest to mock it.
 srs_open_t _srs_open_fn = ::open;
@@ -34,10 +36,36 @@ srs_fclose_t _srs_fclose_fn = ::fclose;
 srs_ftell_t _srs_ftell_fn = ::ftell;
 srs_setvbuf_t _srs_setvbuf_fn = ::setvbuf;
 
+static int srs_drop_cache(int fd, int64_t offset, int64_t size)
+{
+#ifdef __linux__
+    return ::posix_fadvise(fd, offset, size, POSIX_FADV_DONTNEED);
+#else
+    return 0;
+#endif
+}
+
+srs_drop_cache_t _srs_drop_cache_fn = srs_drop_cache;
+srs_drop_cache_clock_t _srs_drop_cache_clock_fn = srs_get_system_time;
+
+// The unit the kernel drops from the page cache.
+static int64_t srs_page_size()
+{
+    static int64_t size = 0;
+    if (!size) {
+        long v = ::sysconf(_SC_PAGESIZE);
+        size = v > 0 ? v : 4096;
+    }
+    return size;
+}
+
 SrsFileWriter::SrsFileWriter()
 {
     fp_  = NULL;
     buf_ = NULL;
+    drop_range_ = drop_keep_ = 0;
+    drop_delay_ = 0;
+    pos_ = marked_ = dropped_ = 0;
 }
 
 SrsFileWriter::~SrsFileWriter()
@@ -64,6 +92,66 @@ srs_error_t SrsFileWriter::set_iobuf_size(int size)
     return err;
 }
 
+void SrsFileWriter::set_drop_cache(int64_t range, srs_utime_t delay)
+{
+#ifdef __linux__
+    marks_.clear();
+    if (fp_ == NULL || range <= 0) {
+        drop_range_ = 0;
+        return;
+    }
+
+    int64_t page = srs_page_size();
+    drop_range_ = srs_max(page, range / page * page);
+    drop_delay_ = srs_max(0, delay);
+    drop_keep_ = srs_max(drop_keep_, page);
+
+    // The ranges start at the page of the write position, which is zero for a file opened to write.
+    marked_ = pos_;
+    dropped_ = pos_ / page * page;
+#endif
+}
+
+void SrsFileWriter::keep_cache_head(int64_t size)
+{
+    int64_t page = srs_page_size();
+    drop_keep_ = srs_max(drop_keep_, (size + page - 1) / page * page);
+}
+
+void SrsFileWriter::drop_cache_step()
+{
+    srs_utime_t now = _srs_drop_cache_clock_fn();
+
+    // Mark the written data by whole pages: the last partial page is still being written.
+    if (pos_ - marked_ >= drop_range_) {
+        int64_t page = srs_page_size();
+        marks_.push_back(std::make_pair(pos_ / page * page, now));
+        marked_ = pos_;
+    }
+
+    // Drop the marks older than the delay. The kernel wrote their pages back by then, so the drop frees them without
+    // any I/O. A page still dirty is written back by this call, in this thread, and not dropped.
+    while (!marks_.empty() && now - marks_.front().second >= drop_delay_) {
+        int64_t end = marks_.front().first;
+        marks_.pop_front();
+
+        int64_t start = srs_max(dropped_, drop_keep_);
+        if (end <= start) {
+            continue;
+        }
+
+        srs_utime_t starttime = srs_update_system_time();
+        _srs_drop_cache_fn(fileno(fp_), start, end - start);
+        srs_utime_t elapsed = srs_update_system_time() - starttime;
+        if (elapsed > 10 * SRS_UTIME_MILLISECONDS) {
+            srs_warn("drop cache of %s [%" PRId64 ", %" PRId64 ") took %dms, the pages may be dirty, consider a larger "
+                "delay", path_.c_str(), start, end, srsu2msi(elapsed));
+        }
+
+        dropped_ = end;
+    }
+}
+
 srs_error_t SrsFileWriter::open(string p)
 {
     srs_error_t err = srs_success;
@@ -77,6 +165,7 @@ srs_error_t SrsFileWriter::open(string p)
     }
     
     path_ = p;
+    pos_ = 0;
     
     return err;
 }
@@ -94,6 +183,13 @@ srs_error_t SrsFileWriter::open_append(string p)
     }
     
     path_ = p;
+    pos_ = 0;
+
+    // Writes go to the end of the file.
+    struct stat st;
+    if (::fstat(fileno(fp_), &st) == 0) {
+        pos_ = st.st_size;
+    }
     
     return err;
 }
@@ -103,11 +199,16 @@ void SrsFileWriter::close()
     if (fp_ ==  NULL) {
         return;
     }
-    
+
     if (_srs_fclose_fn(fp_) < 0) {
         srs_warn("close file %s failed", path_.c_str());
     }
     fp_ = NULL;
+
+    drop_range_ = drop_keep_ = 0;
+    drop_delay_ = 0;
+    pos_ = marked_ = dropped_ = 0;
+    marks_.clear();
     
     return;
 }
@@ -123,6 +224,7 @@ void SrsFileWriter::seek2(int64_t offset)
 
     int r0 = _srs_fseek_fn(fp_, (long)offset, SEEK_SET);
     srs_assert(r0 != -1);
+    pos_ = offset;
 }
 
 int64_t SrsFileWriter::tellg()
@@ -143,6 +245,11 @@ srs_error_t SrsFileWriter::write(void* buf, size_t count, ssize_t* pnwrite)
     size_t n = _srs_fwrite_fn(buf, 1, count, fp_);
     if (n != count) {
         return srs_error_new(ERROR_SYSTEM_FILE_WRITE, "write to file %s failed", path_.c_str());
+    }
+
+    pos_ += n;
+    if (drop_range_ > 0) {
+        drop_cache_step();
     }
 
     if (pnwrite != NULL) {
@@ -181,8 +288,14 @@ srs_error_t SrsFileWriter::lseek(off_t offset, int whence, off_t* seeked)
         return srs_error_new(ERROR_SYSTEM_FILE_SEEK, "seek file");
     }
 
-    if (seeked) {
-        *seeked = _srs_ftell_fn(fp_);
+    if (seeked || whence != SEEK_SET) {
+        int64_t pos = _srs_ftell_fn(fp_);
+        if (seeked) {
+            *seeked = pos;
+        }
+        pos_ = pos;
+    } else {
+        pos_ = offset;
     }
 
     return srs_success;

@@ -49,6 +49,20 @@ public:
     virtual ~MockFileRemover();
 };
 
+// Records the page cache drops of SrsFileWriter, instead of calling the kernel, and drives its clock.
+class MockPageCacheIO
+{
+private:
+    srs_drop_cache_t od_;
+    srs_drop_cache_clock_t oc_;
+public:
+    static std::vector<std::pair<int64_t, int64_t> > drops;
+    static srs_utime_t now;
+public:
+    MockPageCacheIO();
+    virtual ~MockPageCacheIO();
+};
+
 class MockSrsFileWriter : public SrsFileWriter
 {
 public:

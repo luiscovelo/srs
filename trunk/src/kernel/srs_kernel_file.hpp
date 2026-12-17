@@ -12,6 +12,7 @@
 #include <srs_kernel_io.hpp>
 
 #include <string>
+#include <deque>
 
 // for srs-librtmp, @see https://github.com/ossrs/srs/issues/213
 #ifndef _WIN32
@@ -29,6 +30,20 @@ private:
     std::string path_;
     FILE *fp_;
     char *buf_;
+private:
+    // The bytes between two marks of the written data, zero when the drop is off, see set_drop_cache.
+    int64_t drop_range_;
+    // The age of the written data to drop it from the page cache.
+    srs_utime_t drop_delay_;
+    // The head of the file, [0, drop_keep_), stays in the page cache until close, see keep_cache_head.
+    int64_t drop_keep_;
+    // The write position of the file, and the position of the last mark.
+    int64_t pos_;
+    int64_t marked_;
+    // The data before dropped_ was dropped from the page cache, except the head.
+    int64_t dropped_;
+    // The marks of the written data, the end of each range and the time it was written, oldest first.
+    std::deque<std::pair<int64_t, srs_utime_t> > marks_;
 public:
     SrsFileWriter();
     virtual ~SrsFileWriter();
@@ -37,6 +52,17 @@ public:
      * set io buf size
     */
    virtual srs_error_t set_iobuf_size(int size);
+    // Drop the written data from the page cache once it is delay old, for a file written once and read by another
+    // process: without it, the page cache of the file stays charged to this process until the kernel reclaims it.
+    // The kernel writes the dirty pages back by itself within ~35 s, so after the delay the data is clean and the drop
+    // only frees memory, with no I/O in this thread. Every range bytes, the writer marks the written data and its time,
+    // then drops the marks older than delay. The head stays until close, see keep_cache_head. The data written in the
+    // last delay before close stays in the page cache, see SrsDvrCacheDropper. Call it after open; close turns it off.
+    // @remark Linux only. Elsewhere the data stays in the page cache.
+    virtual void set_drop_cache(int64_t range, srs_utime_t delay);
+    // Keep [0, size) in the page cache until close, because the muxer writes it again at close, and a write to a
+    // dropped page reads it back from the disk first.
+    virtual void keep_cache_head(int64_t size);
 
     /**
      * open file writer, in truncate mode.
@@ -62,6 +88,8 @@ public:
     virtual srs_error_t write(void* buf, size_t count, ssize_t* pnwrite);
     virtual srs_error_t writev(const iovec* iov, int iovcnt, ssize_t* pnwrite);
     virtual srs_error_t lseek(off_t offset, int whence, off_t* seeked);
+private:
+    virtual void drop_cache_step();
 };
 
 // The file reader factory.
@@ -126,6 +154,10 @@ typedef int (*srs_fseek_t)(FILE* stream, long offset, int whence);
 typedef int (*srs_fclose_t)(FILE* stream);
 typedef long (*srs_ftell_t)(FILE* stream);
 typedef int (*srs_setvbuf_t)(FILE* stream, char* buf, int type, size_t size);
+// Drop the clean pages of a range of the file from the page cache, a size of zero meaning up to the end.
+typedef int (*srs_drop_cache_t)(int fd, int64_t offset, int64_t size);
+// The clock of the page cache drop.
+typedef srs_utime_t (*srs_drop_cache_clock_t)();
 
 #endif
 

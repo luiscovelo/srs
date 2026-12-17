@@ -26,8 +26,67 @@ using namespace std;
 #include <srs_app_utility.hpp>
 #include <srs_kernel_mp4.hpp>
 #include <srs_app_fragment.hpp>
+#include <srs_app_hybrid.hpp>
 
 #define SRS_FWRITE_CACHE_SIZE 65536
+
+extern srs_open_t _srs_open_fn;
+extern srs_close_t _srs_close_fn;
+extern srs_drop_cache_t _srs_drop_cache_fn;
+extern srs_drop_cache_clock_t _srs_drop_cache_clock_fn;
+
+SrsDvrCacheDropper::SrsDvrCacheDropper()
+{
+}
+
+SrsDvrCacheDropper::~SrsDvrCacheDropper()
+{
+}
+
+void SrsDvrCacheDropper::defer(string path, srs_utime_t delay)
+{
+    files_.push_back(std::make_pair(path, _srs_drop_cache_clock_fn() + srs_max(0, delay)));
+}
+
+void SrsDvrCacheDropper::drop_expired(srs_utime_t now)
+{
+    while (!files_.empty() && files_.front().second <= now) {
+        string path = files_.front().first;
+        files_.pop_front();
+
+        // A file removed by the consumer of on_dvr freed its page cache with it.
+        int fd = _srs_open_fn(path.c_str(), O_RDONLY);
+        if (fd < 0) {
+            continue;
+        }
+
+        _srs_drop_cache_fn(fd, 0, 0);
+        _srs_close_fn(fd);
+    }
+}
+
+size_t SrsDvrCacheDropper::size()
+{
+    return files_.size();
+}
+
+srs_error_t SrsDvrCacheDropper::on_timer(srs_utime_t /*interval*/)
+{
+    drop_expired(_srs_drop_cache_clock_fn());
+    return srs_success;
+}
+
+SrsDvrCacheDropper* srs_dvr_cache_dropper()
+{
+    static SrsDvrCacheDropper* dropper = NULL;
+    if (!dropper) {
+        dropper = new SrsDvrCacheDropper();
+        if (_srs_hybrid) {
+            _srs_hybrid->timer1s()->subscribe(dropper);
+        }
+    }
+    return dropper;
+}
 
 SrsDvrSegmenter::SrsDvrSegmenter()
 {
@@ -101,8 +160,16 @@ srs_error_t SrsDvrSegmenter::open()
     // Set libc file write cache buffer size, then initialize the encoder, which writes the file header.
     if ((err = fs->set_iobuf_size(SRS_FWRITE_CACHE_SIZE)) != srs_success) {
         err = srs_error_wrap(err, "set iobuf size for file %s", path.c_str());
-    } else if ((err = open_encoder()) != srs_success) {
-        err = srs_error_wrap(err, "open encoder");
+    } else {
+        // The file is read by the consumer of on_dvr, not by SRS, so its page cache only fills the memory of SRS.
+        if (_srs_config->get_dvr_drop_cache(req->vhost)) {
+            fs->set_drop_cache(_srs_config->get_dvr_drop_cache_size(req->vhost),
+                _srs_config->get_dvr_drop_cache_delay(req->vhost));
+        }
+
+        if ((err = open_encoder()) != srs_success) {
+            err = srs_error_wrap(err, "open encoder");
+        }
     }
 
     // A file whose header can't be written, such as on a full disk, holds no recording. Close and remove it, so it is
@@ -210,6 +277,11 @@ srs_error_t SrsDvrSegmenter::close()
     // when tmp flv file exists, reap it.
     if ((err = fragment->rename()) != srs_success) {
         return srs_error_wrap(err, "rename fragment");
+    }
+
+    // The data written in the last delay is still in the page cache, drop it once the kernel wrote it back.
+    if (_srs_config->get_dvr_drop_cache(req->vhost)) {
+        srs_dvr_cache_dropper()->defer(fragment->fullpath(), _srs_config->get_dvr_drop_cache_delay(req->vhost));
     }
     
     // TODO: FIXME: the http callback is async, which will trigger thread switch,
@@ -386,6 +458,9 @@ srs_error_t SrsDvrFlvSegmenter::encode_metadata(SrsSharedPtrMessage* metadata)
     duration_offset = fs->tellg() + size + 11 - SrsAmf0Size::object_eof() - SrsAmf0Size::number();
     // 2B string flag, 8B number value, 8B string 'duration', 1B number flag
     filesize_offset = duration_offset - SrsAmf0Size::utf8("duration") - SrsAmf0Size::number();
+
+    // The refresh_metadata at close writes both values again, so keep their pages in the page cache.
+    fs->keep_cache_head(duration_offset + SrsAmf0Size::number());
     
     // convert metadata to bytes.
     SrsBuffer buf(payload.get(), size);

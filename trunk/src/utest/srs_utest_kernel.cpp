@@ -6,6 +6,7 @@
 #include <srs_utest_kernel.hpp>
 
 #include <new>
+#include <unistd.h>
 
 using namespace std;
 
@@ -4734,6 +4735,182 @@ MockFileRemover::~MockFileRemover()
     if (path_.find(_srs_tmp_file_prefix) != 0) return;
     if (path_.find(".log") == string::npos) return;
     ::unlink(path_.c_str());
+}
+
+extern srs_drop_cache_t _srs_drop_cache_fn;
+extern srs_drop_cache_clock_t _srs_drop_cache_clock_fn;
+
+std::vector<std::pair<int64_t, int64_t> > MockPageCacheIO::drops;
+srs_utime_t MockPageCacheIO::now = 0;
+
+static int mock_drop_cache(int /*fd*/, int64_t offset, int64_t size)
+{
+    MockPageCacheIO::drops.push_back(std::make_pair(offset, size));
+    return 0;
+}
+
+static srs_utime_t mock_drop_cache_clock()
+{
+    return MockPageCacheIO::now;
+}
+
+MockPageCacheIO::MockPageCacheIO()
+{
+    od_ = _srs_drop_cache_fn;
+    oc_ = _srs_drop_cache_clock_fn;
+
+    _srs_drop_cache_fn = mock_drop_cache;
+    _srs_drop_cache_clock_fn = mock_drop_cache_clock;
+
+    drops.clear();
+    now = 0;
+}
+
+MockPageCacheIO::~MockPageCacheIO()
+{
+    _srs_drop_cache_fn = od_;
+    _srs_drop_cache_clock_fn = oc_;
+}
+
+VOID TEST(KernelFileWriterTest, DropCacheOffByDefault)
+{
+    srs_error_t err;
+
+    string filepath = _srs_tmp_file_prefix + "kernel-file-drop-cache-off.log";
+    MockFileRemover _mfr(filepath);
+    MockPageCacheIO _io;
+
+    int64_t page = ::sysconf(_SC_PAGESIZE);
+    vector<char> data(4 * page, 'x');
+
+    SrsFileWriter w;
+    HELPER_ASSERT_SUCCESS(w.open(filepath));
+    for (int i = 0; i < 3; i++) {
+        MockPageCacheIO::now += 60 * SRS_UTIME_SECONDS;
+        HELPER_ASSERT_SUCCESS(w.write(&data[0], data.size(), NULL));
+    }
+    w.close();
+
+    EXPECT_TRUE(MockPageCacheIO::drops.empty());
+}
+
+VOID TEST(KernelFileWriterTest, DropCacheAfterDelay)
+{
+    srs_error_t err;
+
+    string filepath = _srs_tmp_file_prefix + "kernel-file-drop-cache-delay.log";
+    MockFileRemover _mfr(filepath);
+    MockPageCacheIO _io;
+
+    int64_t page = ::sysconf(_SC_PAGESIZE);
+    vector<char> data(2 * page + 100, 'x');
+
+    SrsFileWriter w;
+    HELPER_ASSERT_SUCCESS(w.open(filepath));
+    HELPER_ASSERT_SUCCESS(w.set_iobuf_size(65536));
+    w.set_drop_cache(2 * page, 45 * SRS_UTIME_SECONDS);
+    w.keep_cache_head(100);
+
+    // A range is written at 0s and another at 10s: both are too new to drop.
+    HELPER_ASSERT_SUCCESS(w.write(&data[0], 2 * page + 100, NULL));
+    MockPageCacheIO::now = 10 * SRS_UTIME_SECONDS;
+    HELPER_ASSERT_SUCCESS(w.write(&data[0], 2 * page, NULL));
+    EXPECT_TRUE(MockPageCacheIO::drops.empty());
+    EXPECT_EQ(2, (int)w.marks_.size());
+
+    // At 45s the first range is old enough, and is dropped except the head page.
+    MockPageCacheIO::now = 45 * SRS_UTIME_SECONDS;
+    HELPER_ASSERT_SUCCESS(w.write(&data[0], 100, NULL));
+    ASSERT_EQ(1, (int)MockPageCacheIO::drops.size());
+    EXPECT_EQ(page, MockPageCacheIO::drops[0].first);
+    EXPECT_EQ(page, MockPageCacheIO::drops[0].second);
+
+    // At 55s the second range follows, from where the first ended.
+    MockPageCacheIO::now = 55 * SRS_UTIME_SECONDS;
+    HELPER_ASSERT_SUCCESS(w.write(&data[0], 100, NULL));
+    ASSERT_EQ(2, (int)MockPageCacheIO::drops.size());
+    EXPECT_EQ(2 * page, MockPageCacheIO::drops[1].first);
+    EXPECT_EQ(2 * page, MockPageCacheIO::drops[1].second);
+    EXPECT_TRUE(w.marks_.empty());
+
+    // A rewrite of the head, like the FLV refresh_metadata, marks and drops nothing.
+    int64_t end = w.tellg();
+    w.seek2(10);
+    HELPER_ASSERT_SUCCESS(w.write((void*)"metadata", 8, NULL));
+    w.seek2(end);
+    EXPECT_TRUE(w.marks_.empty());
+    EXPECT_EQ(2, (int)MockPageCacheIO::drops.size());
+
+    // The close drops nothing: the rest of the file is for SrsDvrCacheDropper.
+    w.close();
+    EXPECT_EQ(2, (int)MockPageCacheIO::drops.size());
+
+    // The file holds every write, with the head rewritten.
+    SrsFileReader r;
+    HELPER_ASSERT_SUCCESS(r.open(filepath));
+    EXPECT_EQ(4 * page + 300, r.filesize());
+    char buf[9] = {0};
+    r.seek2(10);
+    HELPER_ASSERT_SUCCESS(r.read(buf, 8, NULL));
+    EXPECT_STREQ("metadata", buf);
+}
+
+VOID TEST(KernelFileWriterTest, DropCacheKeepsLargeHead)
+{
+    srs_error_t err;
+
+    string filepath = _srs_tmp_file_prefix + "kernel-file-drop-cache-head.log";
+    MockFileRemover _mfr(filepath);
+    MockPageCacheIO _io;
+
+    int64_t page = ::sysconf(_SC_PAGESIZE);
+    vector<char> data(2 * page, 'x');
+
+    SrsFileWriter w;
+    HELPER_ASSERT_SUCCESS(w.open(filepath));
+    // No delay, so every range is dropped as soon as it is marked.
+    w.set_drop_cache(2 * page, 0);
+    // The head ends in the third page, so the first three pages are kept.
+    w.keep_cache_head(2 * page + 1);
+
+    for (int i = 0; i < 3; i++) {
+        HELPER_ASSERT_SUCCESS(w.write(&data[0], data.size(), NULL));
+    }
+
+    // The first range is all head, then only what is past the head is dropped.
+    ASSERT_EQ(2, (int)MockPageCacheIO::drops.size());
+    EXPECT_EQ(3 * page, MockPageCacheIO::drops[0].first);
+    EXPECT_EQ(page, MockPageCacheIO::drops[0].second);
+    EXPECT_EQ(4 * page, MockPageCacheIO::drops[1].first);
+    EXPECT_EQ(2 * page, MockPageCacheIO::drops[1].second);
+    w.close();
+}
+
+VOID TEST(KernelFileWriterTest, DropCacheReopenResets)
+{
+    srs_error_t err;
+
+    string filepath = _srs_tmp_file_prefix + "kernel-file-drop-cache-reopen.log";
+    MockFileRemover _mfr(filepath);
+    MockPageCacheIO _io;
+
+    int64_t page = ::sysconf(_SC_PAGESIZE);
+    vector<char> data(2 * page, 'x');
+
+    SrsFileWriter w;
+    HELPER_ASSERT_SUCCESS(w.open(filepath));
+    w.set_drop_cache(page, 45 * SRS_UTIME_SECONDS);
+    HELPER_ASSERT_SUCCESS(w.write(&data[0], data.size(), NULL));
+    EXPECT_EQ(1, (int)w.marks_.size());
+    w.close();
+
+    // The next file starts with the drop off and no marks of the previous one.
+    HELPER_ASSERT_SUCCESS(w.open(filepath));
+    EXPECT_TRUE(w.marks_.empty());
+    MockPageCacheIO::now = 60 * SRS_UTIME_SECONDS;
+    HELPER_ASSERT_SUCCESS(w.write(&data[0], data.size(), NULL));
+    w.close();
+    EXPECT_TRUE(MockPageCacheIO::drops.empty());
 }
 
 VOID TEST(KernelFileTest, ReadWriteCase)

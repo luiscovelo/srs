@@ -35,6 +35,7 @@ using namespace std;
 #include <srs_protocol_rtmp_stack.hpp>
 #include <srs_kernel_mp4.hpp>
 #include <srs_kernel_buffer.hpp>
+#include <srs_protocol_amf0.hpp>
 #include <srs_utest_kernel.hpp>
 
 class MockCountingLog : public ISrsLog
@@ -660,6 +661,141 @@ VOID TEST(AppDvrTest, DiscardFileAtOrBelowConfiguredMinimum)
         EXPECT_TRUE(srs_path_exists(path));
         EXPECT_EQ(1, plan.nb_reaped);
     }
+
+    ::unlink(path.c_str());
+}
+
+VOID TEST(AppDvrTest, DropCacheKeepsFlvMetadata)
+{
+    srs_error_t err = srs_success;
+    string path = _srs_tmp_file_prefix + "dvr-drop-cache-stream.flv";
+    string tmp_path = path + ".tmp";
+    ::unlink(path.c_str());
+    ::unlink(tmp_path.c_str());
+
+    MockSrsDvrFileSizeConfig config;
+    HELPER_ASSERT_SUCCESS(config.config.parse(_MIN_OK_CONF "vhost vhost{dvr{dvr_path " + _srs_tmp_file_prefix
+        + "dvr-drop-cache-[stream].flv;dvr_drop_cache on;dvr_drop_cache_size 8192;dvr_drop_cache_delay 0;}}"));
+
+    SrsRequest req;
+    req.vhost = "vhost";
+    req.app = "live";
+    req.stream = "stream";
+
+    MockSrsDvrFileSizePlan plan;
+    MockPageCacheIO io;
+    int64_t filesize_offset = 0, duration_offset = 0, file_size = 0;
+    size_t deferred = srs_dvr_cache_dropper()->size();
+
+    if (true) {
+        SrsDvrFlvSegmenter segmenter;
+        HELPER_ASSERT_SUCCESS(segmenter.initialize(&plan, &req));
+        HELPER_ASSERT_SUCCESS(segmenter.open());
+        EXPECT_EQ(8192, segmenter.fs->drop_range_);
+
+        // The onMetaData of the stream, whose filesize and duration refresh_metadata writes again at close.
+        SrsUniquePtr<SrsAmf0Any> name(SrsAmf0Any::str("onMetaData"));
+        SrsUniquePtr<SrsAmf0Object> obj(SrsAmf0Any::object());
+        obj->set("width", SrsAmf0Any::number(1920));
+        obj->set("height", SrsAmf0Any::number(1080));
+        int size = name->total_size() + obj->total_size();
+        char* payload = new char[size];
+        SrsBuffer buf(payload, size);
+        HELPER_ASSERT_SUCCESS(name->write(&buf));
+        HELPER_ASSERT_SUCCESS(obj->write(&buf));
+
+        SrsMessageHeader h;
+        h.initialize_amf0_script(size, 1);
+        SrsSharedPtrMessage metadata;
+        HELPER_ASSERT_SUCCESS(metadata.create(&h, payload, size));
+        HELPER_ASSERT_SUCCESS(segmenter.write_metadata(&metadata));
+
+        // The media, long enough for several ranges.
+        vector<char> media(3000, 'x');
+        for (int i = 0; i < 40; i++) {
+            HELPER_ASSERT_SUCCESS(segmenter.fs->write(&media[0], media.size(), NULL));
+        }
+        segmenter.fragment->append(0);
+        segmenter.fragment->append(10000);
+
+        filesize_offset = segmenter.filesize_offset;
+        duration_offset = segmenter.duration_offset;
+        file_size = segmenter.fs->tellg();
+        EXPECT_GE(segmenter.fs->drop_keep_, duration_offset + SrsAmf0Size::number());
+
+        HELPER_ASSERT_SUCCESS(segmenter.close());
+        EXPECT_EQ(1, plan.nb_reaped);
+    }
+
+    // The rest of the closed file is dropped later, by its final path.
+    EXPECT_EQ(deferred + 1, srs_dvr_cache_dropper()->size());
+    srs_dvr_cache_dropper()->drop_expired(MockPageCacheIO::now);
+    EXPECT_EQ(0, (int)srs_dvr_cache_dropper()->size());
+    ASSERT_FALSE(MockPageCacheIO::drops.empty());
+    EXPECT_EQ(0, MockPageCacheIO::drops.back().first);
+    EXPECT_EQ(0, MockPageCacheIO::drops.back().second);
+    MockPageCacheIO::drops.pop_back();
+
+    // The pages of the metadata were never dropped, so its rewrite at close never read them from the disk.
+    EXPECT_FALSE(MockPageCacheIO::drops.empty());
+    for (int i = 0; i < (int)MockPageCacheIO::drops.size(); i++) {
+        EXPECT_GE(MockPageCacheIO::drops[i].first, duration_offset + SrsAmf0Size::number());
+    }
+
+    // The file holds the refreshed filesize and duration.
+    SrsFileReader r;
+    HELPER_ASSERT_SUCCESS(r.open(path));
+    EXPECT_EQ(file_size, r.filesize());
+
+    char value[9];
+    r.seek2(filesize_offset);
+    HELPER_ASSERT_SUCCESS(r.read(value, sizeof(value), NULL));
+    SrsBuffer vs(value, sizeof(value));
+    double number = 0;
+    HELPER_ASSERT_SUCCESS(srs_amf0_read_number(&vs, number));
+    EXPECT_EQ(file_size, (int64_t)number);
+
+    r.seek2(duration_offset);
+    HELPER_ASSERT_SUCCESS(r.read(value, sizeof(value), NULL));
+    SrsBuffer vd(value, sizeof(value));
+    HELPER_ASSERT_SUCCESS(srs_amf0_read_number(&vd, number));
+    EXPECT_EQ(10, (int)number);
+
+    r.close();
+    ::unlink(path.c_str());
+}
+
+VOID TEST(AppDvrTest, CacheDropperAfterDelay)
+{
+    MockPageCacheIO io;
+    string path = _srs_tmp_file_prefix + "dvr-cache-dropper.flv";
+    string missing = _srs_tmp_file_prefix + "dvr-cache-dropper-removed.flv";
+    ::unlink(missing.c_str());
+    FILE* f = ::fopen(path.c_str(), "wb");
+    ASSERT_TRUE(f != NULL);
+    ::fclose(f);
+
+    SrsDvrCacheDropper dropper;
+    dropper.defer(path, 45 * SRS_UTIME_SECONDS);
+    MockPageCacheIO::now = 10 * SRS_UTIME_SECONDS;
+    dropper.defer(missing, 45 * SRS_UTIME_SECONDS);
+
+    // Nothing is due before the delay.
+    dropper.drop_expired(44 * SRS_UTIME_SECONDS);
+    EXPECT_EQ(2, (int)dropper.size());
+    EXPECT_TRUE(MockPageCacheIO::drops.empty());
+
+    // The whole file is dropped once due.
+    dropper.drop_expired(45 * SRS_UTIME_SECONDS);
+    EXPECT_EQ(1, (int)dropper.size());
+    ASSERT_EQ(1, (int)MockPageCacheIO::drops.size());
+    EXPECT_EQ(0, MockPageCacheIO::drops[0].first);
+    EXPECT_EQ(0, MockPageCacheIO::drops[0].second);
+
+    // A file the consumer already removed needs nothing.
+    dropper.drop_expired(55 * SRS_UTIME_SECONDS);
+    EXPECT_EQ(0, (int)dropper.size());
+    EXPECT_EQ(1, (int)MockPageCacheIO::drops.size());
 
     ::unlink(path.c_str());
 }

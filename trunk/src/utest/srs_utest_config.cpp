@@ -1442,6 +1442,16 @@ VOID TEST(ConfigMainTest, CheckConf_vhost_dvr)
 
     if (true) {
         MockSrsConfig conf;
+        HELPER_ASSERT_SUCCESS(conf.parse(_MIN_OK_CONF "vhost v{dvr{dvr_drop_cache on;dvr_drop_cache_size 131072;dvr_drop_cache_delay 60;}}"));
+    }
+
+    if (true) {
+        MockSrsConfig conf;
+        HELPER_ASSERT_FAILED(conf.parse(_MIN_OK_CONF "vhost v{dvr{dvr_drop_caches on;}}"));
+    }
+
+    if (true) {
+        MockSrsConfig conf;
         HELPER_ASSERT_SUCCESS(conf.parse(_MIN_OK_CONF "vhost v{dvr{dvr_wait_keyframe on;}}"));
     }
 
@@ -2181,6 +2191,22 @@ VOID TEST(ConfigUnitTest, CheckDefaultValuesVhost)
         HELPER_ASSERT_SUCCESS(conf.parse(_MIN_OK_CONF "vhost v{dvr{dvr_duration 10;dvr_min_file_size 267;}}"));
         EXPECT_EQ(10 * SRS_UTIME_SECONDS, conf.get_dvr_duration("v"));
         EXPECT_EQ(267, conf.get_dvr_min_file_size("v"));
+    }
+
+    if (true) {
+        HELPER_ASSERT_SUCCESS(conf.parse(_MIN_OK_CONF));
+        EXPECT_FALSE(conf.get_dvr_drop_cache(""));
+        EXPECT_EQ(262144, conf.get_dvr_drop_cache_size(""));
+        EXPECT_EQ(45 * SRS_UTIME_SECONDS, conf.get_dvr_drop_cache_delay(""));
+
+        HELPER_ASSERT_SUCCESS(conf.parse(_MIN_OK_CONF "vhost v{dvr{dvr_drop_cache on;dvr_drop_cache_size 131072;dvr_drop_cache_delay 60;}}"));
+        EXPECT_TRUE(conf.get_dvr_drop_cache("v"));
+        EXPECT_EQ(131072, conf.get_dvr_drop_cache_size("v"));
+        EXPECT_EQ(60 * SRS_UTIME_SECONDS, conf.get_dvr_drop_cache_delay("v"));
+
+        HELPER_ASSERT_SUCCESS(conf.parse(_MIN_OK_CONF "vhost v{dvr{dvr_drop_cache off;dvr_drop_cache_size 0;}}"));
+        EXPECT_FALSE(conf.get_dvr_drop_cache("v"));
+        EXPECT_EQ(262144, conf.get_dvr_drop_cache_size("v"));
     }
 
     if (true) {
@@ -5047,6 +5073,15 @@ VOID TEST(ConfigEnvTest, CheckEnvValuesDvr)
 
         SrsSetEnvConfig(conf, dvr_min_file_size, "SRS_VHOST_DVR_DVR_MIN_FILE_SIZE", "267");
         EXPECT_EQ(267, conf.get_dvr_min_file_size("__defaultVhost__"));
+
+        SrsSetEnvConfig(conf, dvr_drop_cache, "SRS_VHOST_DVR_DVR_DROP_CACHE", "on");
+        EXPECT_TRUE(conf.get_dvr_drop_cache("__defaultVhost__"));
+
+        SrsSetEnvConfig(conf, dvr_drop_cache_size, "SRS_VHOST_DVR_DVR_DROP_CACHE_SIZE", "131072");
+        EXPECT_EQ(131072, conf.get_dvr_drop_cache_size("__defaultVhost__"));
+
+        SrsSetEnvConfig(conf, dvr_drop_cache_delay, "SRS_VHOST_DVR_DVR_DROP_CACHE_DELAY", "60");
+        EXPECT_EQ(60 * SRS_UTIME_SECONDS, conf.get_dvr_drop_cache_delay("__defaultVhost__"));
 
         SrsSetEnvConfig(conf, dvr_wait_keyframe, "SRS_VHOST_DVR_DVR_WAIT_KEYFRAME", "off");
         EXPECT_FALSE(conf.get_dvr_wait_keyframe("__defaultVhost__"));

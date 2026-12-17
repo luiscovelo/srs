@@ -31,6 +31,35 @@ class SrsFormat;
 #include <srs_app_source.hpp>
 #include <srs_app_reload.hpp>
 #include <srs_app_async_call.hpp>
+#include <srs_app_hourglass.hpp>
+
+#include <deque>
+#include <utility>
+
+// Drops a closed DVR file from the page cache once its last data is old enough to be written back by the kernel.
+// While the file is written, SrsFileWriter drops the old data; the data of the last delay before close stays, so this
+// drops the whole file a delay after close. A file already removed, by the consumer of on_dvr, needs nothing.
+class SrsDvrCacheDropper : public ISrsFastTimer
+{
+private:
+    // The closed files and the time to drop them, in order.
+    std::deque<std::pair<std::string, srs_utime_t> > files_;
+public:
+    SrsDvrCacheDropper();
+    virtual ~SrsDvrCacheDropper();
+public:
+    // Drop the file at path from the page cache after the delay.
+    virtual void defer(std::string path, srs_utime_t delay);
+    // Drop the files whose time has come.
+    virtual void drop_expired(srs_utime_t now);
+    virtual size_t size();
+// Interface ISrsFastTimer
+private:
+    virtual srs_error_t on_timer(srs_utime_t interval);
+};
+
+// The dropper of the server, created at the first use.
+extern SrsDvrCacheDropper* srs_dvr_cache_dropper();
 
 // The segmenter for DVR, to write a segment file in flv/mp4.
 class SrsDvrSegmenter : public ISrsReloadHandler
